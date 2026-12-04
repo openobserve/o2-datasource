@@ -5,17 +5,20 @@ Parameters:
   TargetTagKey:
     Type: String
     Default: 'monitoring'
-    Description: 'EC2 tag key to identify instances'
+    Description: 'EC2 tag key to identify instances. Leave blank to install on EVERY SSM-managed instance in this region, including instances launched later.'
 
   TargetTagValue:
     Type: String
     Default: 'enabled'
-    Description: 'EC2 tag value to identify instances'
+    Description: 'EC2 tag value to identify instances. Ignored when TargetTagKey is blank.'
 
   LogGroupPrefix:
     Type: String
     Default: '/aws/ec2/instances'
     Description: 'CloudWatch Log Group prefix'
+
+Conditions:
+  TargetAllInstances: !Equals [!Ref TargetTagKey, '']
 
 Resources:
   # SSM Document for CloudWatch Agent Installation
@@ -160,10 +163,14 @@ Resources:
     Properties:
       Name: !Ref CloudWatchAgentInstallDocument
       AssociationName: !Sub '${AWS::StackName}-cw-agent-installation'
-      Targets:
-        - Key: !Sub 'tag:${TargetTagKey}'
-          Values:
-            - !Ref TargetTagValue
+      # InstanceIds=* makes State Manager also apply the association to instances registered later.
+      Targets: !If
+        - TargetAllInstances
+        - - Key: InstanceIds
+            Values: ['*']
+        - - Key: !Sub 'tag:${TargetTagKey}'
+            Values:
+              - !Ref TargetTagValue
       Parameters:
         logGroupPrefix:
           - !Ref LogGroupPrefix
@@ -181,12 +188,13 @@ Outputs:
 
   TargetTag:
     Description: 'Target Instance Tag'
-    Value: !Sub '${TargetTagKey}:${TargetTagValue}'
+    Value: !If [TargetAllInstances, 'ALL SSM-managed instances', !Sub '${TargetTagKey}:${TargetTagValue}']
 
   NextSteps:
     Description: 'Next Steps'
     Value: !Sub |
-      1. Tag your EC2 instances with: ${TargetTagKey}=${TargetTagValue}
+      1. If you set a target tag, tag your EC2 instances with: ${TargetTagKey}=${TargetTagValue}
+         (If TargetTagKey was blank, every SSM-managed instance is targeted and no tagging is needed.)
          Example: aws ec2 create-tags --resources i-1234567890abcdef0 --tags Key=${TargetTagKey},Value=${TargetTagValue}
          Example: aws ec2 create-tags --resources i-1234567890abcdef0 --tags Key=monitoring,Value=enabled
 

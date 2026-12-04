@@ -18,11 +18,13 @@ Parameters:
 
   RuleName:
     Type: String
-    Description: 'Name for the EventBridge rule (e.g., ec2-state-changes, all-events)'
+    Default: ''
+    Description: 'OPTIONAL — name for the EventBridge rule (e.g., ec2-state-changes). Leave blank to let CloudFormation generate a unique name.'
 
   EventPattern:
     Type: String
-    Description: 'EventBridge event pattern in JSON format (see README for examples)'
+    Default: ''
+    Description: 'OPTIONAL — EventBridge event pattern in JSON format (see README for examples). Leave blank to forward EVERY event on the default event bus in this region, including events from services added later. High-volume accounts should narrow this to the sources they need.'
 
   BackupS3BucketName:
     Type: String
@@ -33,6 +35,8 @@ Conditions:
   # If BackupS3BucketName is blank, create a fresh bucket (unique auto-generated
   # name); otherwise reference the user-provided existing bucket by ARN.
   CreateBackupBucket: !Equals [!Ref BackupS3BucketName, '']
+  HasRuleName: !Not [!Equals [!Ref RuleName, '']]
+  HasEventPattern: !Not [!Equals [!Ref EventPattern, '']]
 
 Resources:
   # S3 Bucket for Failed Records
@@ -145,9 +149,10 @@ Resources:
   EventBridgeRule:
     Type: AWS::Events::Rule
     Properties:
-      Name: !Ref RuleName
-      Description: !Sub 'Capture events and send to OpenObserve via Firehose - ${RuleName}'
-      EventPattern: !Ref EventPattern
+      Name: !If [HasRuleName, !Ref RuleName, !Ref 'AWS::NoValue']
+      Description: !If [HasEventPattern, 'Capture matching events and send to OpenObserve via Firehose', 'Capture all events on the default bus and send to OpenObserve via Firehose']
+      # An empty prefix matches every source, so a blank pattern means all events.
+      EventPattern: !If [HasEventPattern, !Ref EventPattern, '{"source": [{"prefix": ""}]}']
       State: ENABLED
       Targets:
         - Arn: !GetAtt OpenObserveFirehose.Arn
@@ -156,7 +161,7 @@ Resources:
           HttpParameters:
             HeaderParameters:
               X-Event-Source: 'aws-eventbridge'
-              X-Rule-Name: !Ref RuleName
+              X-Rule-Name: !If [HasRuleName, !Ref RuleName, 'openobserve-all-events']
 
 Outputs:
   EventBridgeRuleName:

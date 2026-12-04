@@ -1,37 +1,102 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: CloudFormation stack for creating an S3 bucket and Lambda function to process ALB logs.
+Description: Creates an S3 bucket for ALB access and connection logs and a Lambda that forwards new log files to OpenObserve.
 
 Parameters:
   S3BucketName:
     Type: String
-    Description: Name of the S3 bucket for ALB logs.
+    Default: ''
+    Description: OPTIONAL — name for the NEW S3 bucket your load balancers will write logs to. Leave blank to generate one (o2-alb-logs-<account>-<region>-<id>); the name is in the stack outputs.
   AWSAccountId:
     Type: String
-    Description: AWS account ID for access logs.
+    Default: ''
+    Description: OPTIONAL — account that owns the load balancers. Leave blank to use this stack's account.
   ELBAccountId:
     Type: String
-    Description: This is for ELB Account and based on the region, you can refer to https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html
+    Default: ''
+    Description: OPTIONAL — Elastic Load Balancing account ID for the region (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html). Leave blank to look it up from the region; regions launched after August 2022 use the log delivery service principal instead.
   AccessLogsPrefix:
     Type: String
+    Default: 'access-logs'
     Description: Prefix for access logs folder.
   ConnectionLogsPrefix:
     Type: String
+    Default: 'connection-logs'
     Description: Prefix for connection logs folder.
   OpenObserveEndpoint:
     Type: String
-    Description: OpenObserve HTTP endpoint URL.
+    Description: OpenObserve JSON ingestion URL (e.g., https://api.openobserve.ai/api/<org>/alb_logs/_json).
+  OpenObserveAccessKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: OpenObserve access key (base64 of user:passcode). Used instead of BasicAuthUsername/BasicAuthPassword when set.
   BasicAuthUsername:
     Type: String
-    Description: Username for basic authentication.
+    Default: ''
+    Description: OpenObserve username. Only needed when OpenObserveAccessKey is blank.
   BasicAuthPassword:
     Type: String
-    Description: Password for basic authentication.
+    Default: ''
+    NoEcho: true
+    Description: OpenObserve password. Only needed when OpenObserveAccessKey is blank.
+
+Mappings:
+  # Regions launched after August 2022 have no ELB account; their log delivery uses the service principal.
+  ElbAccounts:
+    us-east-1: {Id: '127311923021'}
+    us-east-2: {Id: '033677994240'}
+    us-west-1: {Id: '027434742980'}
+    us-west-2: {Id: '797873946194'}
+    af-south-1: {Id: '098369216593'}
+    ap-east-1: {Id: '754344448648'}
+    ap-south-1: {Id: '718504428378'}
+    ap-northeast-1: {Id: '582318560864'}
+    ap-northeast-2: {Id: '600734575887'}
+    ap-northeast-3: {Id: '383597477331'}
+    ap-southeast-1: {Id: '114774131450'}
+    ap-southeast-2: {Id: '783225319266'}
+    ap-southeast-3: {Id: '589379963580'}
+    ca-central-1: {Id: '985666609251'}
+    eu-central-1: {Id: '054676820928'}
+    eu-west-1: {Id: '156460612806'}
+    eu-west-2: {Id: '652711504416'}
+    eu-west-3: {Id: '009996457667'}
+    eu-south-1: {Id: '635631232127'}
+    eu-north-1: {Id: '897822967062'}
+    me-south-1: {Id: '076674570225'}
+    sa-east-1: {Id: '507241528517'}
+    us-gov-west-1: {Id: '048591011584'}
+    us-gov-east-1: {Id: '190560391635'}
+    ap-south-2: {Id: 'service'}
+    ap-southeast-4: {Id: 'service'}
+    ap-southeast-5: {Id: 'service'}
+    ap-southeast-7: {Id: 'service'}
+    ap-east-2: {Id: 'service'}
+    ca-west-1: {Id: 'service'}
+    eu-central-2: {Id: 'service'}
+    eu-south-2: {Id: 'service'}
+    il-central-1: {Id: 'service'}
+    me-central-1: {Id: 'service'}
+    mx-central-1: {Id: 'service'}
+
+Conditions:
+  HasBucketName: !Not [!Equals [!Ref S3BucketName, '']]
+  HasAccountId: !Not [!Equals [!Ref AWSAccountId, '']]
+  HasElbAccountParam: !Not [!Equals [!Ref ELBAccountId, '']]
+  RegionHasElbAccount: !Not [!Equals [!FindInMap [ElbAccounts, !Ref 'AWS::Region', Id], 'service']]
+  GrantElbAccount: !Or [!Condition HasElbAccountParam, !Condition RegionHasElbAccount]
 
 Resources:
+  # The generated name is built from pseudo parameters only: referencing the bucket from the
+  # Lambda role or permission would form a cycle with the bucket's notification configuration.
   S3Bucket:
     Type: AWS::S3::Bucket
+    DependsOn: LambdaPermissionForS3
     Properties:
-      BucketName: !Ref S3BucketName
+      BucketName: !If
+        - HasBucketName
+        - !Ref S3BucketName
+        - !Join ['-', ['o2-alb-logs', !Ref 'AWS::AccountId', !Ref 'AWS::Region', !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]]]
       NotificationConfiguration:
         LambdaConfigurations:
           - Event: s3:ObjectCreated:*
@@ -50,28 +115,46 @@ Resources:
   S3BucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
-      Bucket: !Ref S3BucketName
+      Bucket: !Ref S3Bucket
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Effect: Allow
+          - Sid: AllowLogDeliveryService
+            Effect: Allow
             Principal:
-              # Wrap the parameter reference in !Sub so CloudFormation expands
-              # ${ELBAccountId} at deploy time. Without !Sub this is a literal
-              # string and fails IAM ARN validation (cfn-lint E1029 / E3512).
-              AWS: !Sub "arn:aws:iam::${ELBAccountId}:root"
+              Service: logdelivery.elasticloadbalancing.amazonaws.com
             Action: "s3:PutObject"
             Resource:
-              - !Sub "arn:aws:s3:::${S3BucketName}/${AccessLogsPrefix}/AWSLogs/${AWSAccountId}/*"
-              - !Sub "arn:aws:s3:::${S3BucketName}/${ConnectionLogsPrefix}/AWSLogs/${AWSAccountId}/*"
-              - !Sub "arn:aws:s3:::${S3BucketName}/*"
+              - !Sub
+                - "arn:${AWS::Partition}:s3:::${S3Bucket}/${AccessLogsPrefix}/AWSLogs/${Account}/*"
+                - Account: !If [HasAccountId, !Ref AWSAccountId, !Ref 'AWS::AccountId']
+              - !Sub
+                - "arn:${AWS::Partition}:s3:::${S3Bucket}/${ConnectionLogsPrefix}/AWSLogs/${Account}/*"
+                - Account: !If [HasAccountId, !Ref AWSAccountId, !Ref 'AWS::AccountId']
+          - !If
+            - GrantElbAccount
+            - Sid: AllowRegionalElbAccount
+              Effect: Allow
+              Principal:
+                AWS: !Sub
+                  - "arn:${AWS::Partition}:iam::${ElbAccount}:root"
+                  - ElbAccount: !If [HasElbAccountParam, !Ref ELBAccountId, !FindInMap [ElbAccounts, !Ref 'AWS::Region', Id]]
+              Action: "s3:PutObject"
+              Resource:
+                - !Sub
+                  - "arn:${AWS::Partition}:s3:::${S3Bucket}/${AccessLogsPrefix}/AWSLogs/${Account}/*"
+                  - Account: !If [HasAccountId, !Ref AWSAccountId, !Ref 'AWS::AccountId']
+                - !Sub
+                  - "arn:${AWS::Partition}:s3:::${S3Bucket}/${ConnectionLogsPrefix}/AWSLogs/${Account}/*"
+                  - Account: !If [HasAccountId, !Ref AWSAccountId, !Ref 'AWS::AccountId']
+            - !Ref 'AWS::NoValue'
           - Sid: DenyHTTPAccess
             Effect: Deny
             Principal: "*"
             Action: "s3:*"
             Resource:
-              - !Sub "arn:aws:s3:::${S3BucketName}"
-              - !Sub "arn:aws:s3:::${S3BucketName}/*"
+              - !Sub "arn:${AWS::Partition}:s3:::${S3Bucket}"
+              - !Sub "arn:${AWS::Partition}:s3:::${S3Bucket}/*"
             Condition:
               Bool:
                 aws:SecureTransport: "false"
@@ -96,8 +179,18 @@ Resources:
                   - s3:GetObject
                   - s3:ListBucket
                 Resource:
-                  - !Sub "arn:aws:s3:::${S3BucketName}"
-                  - !Sub "arn:aws:s3:::${S3BucketName}/*"
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}"
+                    - Bucket: !If
+                        - HasBucketName
+                        - !Ref S3BucketName
+                        - !Join ['-', ['o2-alb-logs', !Ref 'AWS::AccountId', !Ref 'AWS::Region', !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]]]
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/*"
+                    - Bucket: !If
+                        - HasBucketName
+                        - !Ref S3BucketName
+                        - !Join ['-', ['o2-alb-logs', !Ref 'AWS::AccountId', !Ref 'AWS::Region', !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]]]
               - Effect: Allow
                 Action:
                   - logs:CreateLogGroup
@@ -109,12 +202,14 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Handler: index.lambda_handler
-      Runtime: python3.11
+      Runtime: python3.13
       Role: !GetAtt LambdaExecutionRole.Arn
-      Timeout: 60
+      Timeout: 300
+      MemorySize: 256
       Environment:
         Variables:
           OPENOBSERVE_ENDPOINT: !Ref OpenObserveEndpoint
+          OPENOBSERVE_ACCESS_KEY: !Ref OpenObserveAccessKey
           BASIC_AUTH_USERNAME: !Ref BasicAuthUsername
           BASIC_AUTH_PASSWORD: !Ref BasicAuthPassword
       Code:
@@ -126,37 +221,51 @@ Resources:
           import http.client
           from base64 import b64encode
           from urllib.parse import unquote, urlparse
-          
+
           s3_client = boto3.client('s3')
           openobserve_endpoint = os.getenv('OPENOBSERVE_ENDPOINT')
-          basic_auth_username = os.getenv('BASIC_AUTH_USERNAME')
-          basic_auth_password = os.getenv('BASIC_AUTH_PASSWORD')
-          
+          BATCH_SIZE = 1000
+
+          def auth_token():
+              key = os.getenv('OPENOBSERVE_ACCESS_KEY')
+              if key:
+                  return key
+              user = os.getenv('BASIC_AUTH_USERNAME', '')
+              password = os.getenv('BASIC_AUTH_PASSWORD', '')
+              return b64encode(f"{user}:{password}".encode()).decode()
+
           def lambda_handler(event, context):
               for record in event['Records']:
                   s3_bucket = record['s3']['bucket']['name']
-                  s3_key = unquote(record['s3']['object']['key'])
+                  s3_key = unquote(record['s3']['object']['key'].replace('+', ' '))
+                  if not s3_key.endswith('.gz'):
+                      continue
                   log_events = read_logs_from_s3(s3_bucket, s3_key)
                   if log_events:
                       push_logs_to_openobserve(log_events)
-          
+
           def read_logs_from_s3(bucket, key):
               response = s3_client.get_object(Bucket=bucket, Key=key)
               with gzip.GzipFile(fileobj=response['Body']) as gz:
-                  return gz.read().decode('utf-8').splitlines()
-          
+                  return [line for line in gz.read().decode('utf-8').splitlines() if line]
+
           def push_logs_to_openobserve(log_events):
               parsed_url = urlparse(openobserve_endpoint)
-              auth_header = b64encode(f"{basic_auth_username}:{basic_auth_password}".encode()).decode()
-              headers = {'Content-Type': 'application/json', 'Authorization': f'Basic {auth_header}'}
-              for log in log_events:
-                  conn = http.client.HTTPSConnection(parsed_url.netloc)
-                  body = json.dumps({"log": log})
-                  conn.request("POST", parsed_url.path, body=body, headers=headers)
-                  response = conn.getresponse()
-                  print(response.status, response.reason)
-                  conn.close()
-
+              conn_cls = http.client.HTTPConnection if parsed_url.scheme == 'http' else http.client.HTTPSConnection
+              headers = {'Content-Type': 'application/json', 'Authorization': f'Basic {auth_token()}'}
+              for i in range(0, len(log_events), BATCH_SIZE):
+                  body = json.dumps([{"log": line} for line in log_events[i:i + BATCH_SIZE]])
+                  conn = conn_cls(parsed_url.netloc, timeout=30)
+                  try:
+                      conn.request("POST", parsed_url.path, body=body, headers=headers)
+                      response = conn.getresponse()
+                      detail = response.read().decode('utf-8', 'replace')[:500]
+                  finally:
+                      conn.close()
+                  # Raising makes Lambda retry the S3 event instead of silently dropping the batch.
+                  if response.status >= 300:
+                      raise RuntimeError(f"OpenObserve rejected batch: {response.status} {detail}")
+                  print(f"Sent {min(BATCH_SIZE, len(log_events) - i)} lines: {response.status}")
 
   LambdaPermissionForS3:
     Type: AWS::Lambda::Permission
@@ -164,12 +273,21 @@ Resources:
       FunctionName: !GetAtt LogProcessorLambda.Arn
       Action: lambda:InvokeFunction
       Principal: s3.amazonaws.com
-      SourceArn: !Sub "arn:aws:s3:::${S3BucketName}"
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !Sub
+        - "arn:${AWS::Partition}:s3:::${Bucket}"
+        - Bucket: !If
+            - HasBucketName
+            - !Ref S3BucketName
+            - !Join ['-', ['o2-alb-logs', !Ref 'AWS::AccountId', !Ref 'AWS::Region', !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]]]
 
 Outputs:
   S3Bucket:
-    Description: Created S3 bucket for ALB logs.
-    Value: !Ref S3BucketName
+    Description: S3 bucket to select as the access-log and connection-log destination on each load balancer.
+    Value: !Ref S3Bucket
   LambdaFunction:
     Description: ARN of the log processing Lambda function.
     Value: !GetAtt LogProcessorLambda.Arn
+  NextSteps:
+    Description: Next steps
+    Value: !Sub 'Turn on access logs (prefix ${AccessLogsPrefix}) and connection logs (prefix ${ConnectionLogsPrefix}) on each load balancer, pointing at bucket ${S3Bucket}.'
