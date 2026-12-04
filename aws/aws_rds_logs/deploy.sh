@@ -15,14 +15,18 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
 STREAM_NAME="rds-logs"
 LOG_GROUP_NAME=""  # Will prompt if not set
 RDS_INSTANCE_ID=""  # Will prompt if not set
 FILTER_PATTERN=""
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 AWS_REGION="${AWS_REGION:-us-east-2}"
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 
 # Global variables
 STACK_NAME=""  # Will be set based on RDS instance ID
@@ -491,16 +495,6 @@ get_filter_pattern() {
     fi
 }
 
-# Generate unique S3 bucket name
-generate_bucket_name() {
-    print_header "Generating S3 Bucket Name"
-
-    TIMESTAMP=$(date +%s)
-    BACKUP_BUCKET="rds-logs-backup-${ACCOUNT_ID}-${TIMESTAMP}"
-
-    print_success "Generated unique bucket name"
-    print_info "Backup Bucket: $BACKUP_BUCKET"
-}
 
 # Configure Kinesis settings
 configure_kinesis() {
@@ -610,8 +604,7 @@ create_stack() {
             ParameterKey=OpenObserveEndpoint,ParameterValue="$OPENOBSERVE_ENDPOINT" \
             ParameterKey=OpenObserveAccessKey,ParameterValue="$OPENOBSERVE_ACCESS_KEY" \
             ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
-            ParameterKey=LogGroupName,ParameterValue="$LOG_GROUP_NAME" \
-            ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
+            ParameterKey=LogGroupNames,ParameterValue="$LOG_GROUP_NAME" \
             ParameterKey=ShardCount,ParameterValue="$SHARD_COUNT" \
             ParameterKey=FilterPattern,ParameterValue="$FILTER_PATTERN" \
             ParameterKey=RDSInstanceIdentifier,ParameterValue="$RDS_INSTANCE_ID" \
@@ -670,6 +663,13 @@ get_outputs() {
         --stack-name "$STACK_NAME" \
         --query 'Stacks[0].Outputs' \
         --output table
+
+    BACKUP_BUCKET=$(aws cloudformation describe-stacks \
+        --profile "$AWS_PROFILE" \
+        --region "$AWS_REGION" \
+        --stack-name "$STACK_NAME" \
+        --query "Stacks[0].Outputs[?OutputKey=='BackupS3BucketName'].OutputValue" \
+        --output text)
 }
 
 # Print next steps
@@ -738,7 +738,6 @@ main() {
     get_log_group
     get_filter_pattern
     validate_template
-    generate_bucket_name
     configure_kinesis
     check_existing_stack
     create_stack

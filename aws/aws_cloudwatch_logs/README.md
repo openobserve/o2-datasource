@@ -120,7 +120,7 @@ Deploy to multiple CloudWatch Log Groups with isolated resources:
 OPENOBSERVE_ENDPOINT="https://api.openobserve.ai/api/YOUR-ORG/default/_kinesis_firehose"
 OPENOBSERVE_ACCESS_KEY="BASE64_ENCODED_CREDENTIALS"
 STREAM_NAME="cloudwatch-logs"
-LOG_GROUP_NAME=""  # Leave empty to prompt
+LOG_GROUP_NAMES=""  # Comma separated, up to 50; leave empty to prompt
 FILTER_PATTERN=""  # Leave empty to prompt
 AWS_PROFILE="${AWS_PROFILE:-default}"
 AWS_REGION="${AWS_REGION:-us-east-2}"
@@ -131,7 +131,7 @@ AWS_REGION="${AWS_REGION:-us-east-2}"
 ```bash
 export OPENOBSERVE_ENDPOINT="https://api.openobserve.ai/api/YOUR-ORG/default/_kinesis_firehose"
 export OPENOBSERVE_ACCESS_KEY="BASE64_ENCODED_CREDENTIALS"
-export LOG_GROUP_NAME="/aws/lambda/my-app"
+export LOG_GROUP_NAMES="/aws/lambda/my-app,/aws/lambda/my-worker"
 export FILTER_PATTERN=""
 export STREAM_NAME="cloudwatch-logs"
 export AWS_PROFILE="your-profile"
@@ -156,8 +156,8 @@ echo -n "your-email@example.com:your-password" | base64
 | `OpenObserveEndpoint` | OpenObserve HTTP endpoint URL | - | Yes |
 | `OpenObserveAccessKey` | Base64 encoded credentials | - | Yes |
 | `StreamName` | OpenObserve stream name | `cloudwatch-logs-stream` | No |
-| `LogGroupName` | Existing CloudWatch Log Group name | - | Yes |
-| `BackupS3BucketName` | S3 bucket for failed records (unique) | Auto-generated | Yes |
+| `LogGroupNames` | Existing CloudWatch Log Group names, up to 50, comma separated (for every log group, use `../aws_cloudwatch_logs_account_wide`) | - | Yes |
+| `BackupS3BucketName` | Existing S3 bucket for failed records; leave blank to have the stack create one | `""` (created) | No |
 | `ShardCount` | Number of Kinesis shards (1-10) | `1` | No |
 | `FilterPattern` | CloudWatch filter pattern | `""` (all logs) | No |
 
@@ -204,8 +204,7 @@ aws cloudformation create-stack \
     ParameterKey=OpenObserveEndpoint,ParameterValue="https://api.openobserve.ai/..." \
     ParameterKey=OpenObserveAccessKey,ParameterValue="BASE64_KEY" \
     ParameterKey=StreamName,ParameterValue="cloudwatch-logs" \
-    ParameterKey=LogGroupName,ParameterValue="/aws/lambda/my-app" \
-    ParameterKey=BackupS3BucketName,ParameterValue="cw-backup-12345" \
+    ParameterKey=LogGroupNames,ParameterValue=\"/aws/lambda/my-app,/aws/lambda/my-worker\" \
     ParameterKey=ShardCount,ParameterValue="1" \
     ParameterKey=FilterPattern,ParameterValue="" \
   --capabilities CAPABILITY_IAM \
@@ -254,7 +253,7 @@ aws cloudformation create-stack \
 ### Lambda Function Logs
 
 ```bash
-export LOG_GROUP_NAME="/aws/lambda/my-function"
+export LOG_GROUP_NAMES="/aws/lambda/my-function"
 export FILTER_PATTERN="[report_type = REPORT]"
 ./deploy.sh
 ```
@@ -262,7 +261,7 @@ export FILTER_PATTERN="[report_type = REPORT]"
 ### ECS Service Logs
 
 ```bash
-export LOG_GROUP_NAME="/aws/ecs/my-service"
+export LOG_GROUP_NAMES="/aws/ecs/my-service"
 export FILTER_PATTERN='{ $.level = "ERROR" || $.level = "WARN" }'
 ./deploy.sh
 ```
@@ -270,7 +269,7 @@ export FILTER_PATTERN='{ $.level = "ERROR" || $.level = "WARN" }'
 ### API Gateway Access Logs
 
 ```bash
-export LOG_GROUP_NAME="API-Gateway-Execution-Logs_abc123/prod"
+export LOG_GROUP_NAMES="API-Gateway-Execution-Logs_abc123/prod"
 export FILTER_PATTERN="[..., status >= 400]"
 ./deploy.sh
 ```
@@ -278,7 +277,7 @@ export FILTER_PATTERN="[..., status >= 400]"
 ### EKS Cluster Logs
 
 ```bash
-export LOG_GROUP_NAME="/aws/eks/my-cluster/cluster"
+export LOG_GROUP_NAMES="/aws/eks/my-cluster/cluster"
 export FILTER_PATTERN=""  # All logs
 ./deploy.sh
 ```
@@ -286,7 +285,7 @@ export FILTER_PATTERN=""  # All logs
 ### RDS Database Logs
 
 ```bash
-export LOG_GROUP_NAME="/aws/rds/cluster/my-db/error"
+export LOG_GROUP_NAMES="/aws/rds/cluster/my-db/error"
 export FILTER_PATTERN=""  # All logs
 ./deploy.sh
 ```
@@ -294,7 +293,7 @@ export FILTER_PATTERN=""  # All logs
 ### Custom Application Logs
 
 ```bash
-export LOG_GROUP_NAME="/aws/application/my-app"
+export LOG_GROUP_NAMES="/aws/application/my-app"
 export FILTER_PATTERN='{ $.severity = "error" }'
 ./deploy.sh
 ```
@@ -590,11 +589,11 @@ export STREAM_NAME="cloudwatch-logs"
 **Separate streams (isolated):**
 ```bash
 export STREAM_NAME="cloudwatch-logs-prod"
-export LOG_GROUP_NAME="/aws/lambda/prod-app"
+export LOG_GROUP_NAMES="/aws/lambda/prod-app"
 ./deploy.sh
 
 export STREAM_NAME="cloudwatch-logs-staging"
-export LOG_GROUP_NAME="/aws/lambda/staging-app"
+export LOG_GROUP_NAMES="/aws/lambda/staging-app"
 ./deploy.sh
 ```
 
@@ -610,7 +609,7 @@ aws cloudformation update-stack \
     ParameterKey=OpenObserveEndpoint,UsePreviousValue=true \
     ParameterKey=OpenObserveAccessKey,UsePreviousValue=true \
     ParameterKey=StreamName,UsePreviousValue=true \
-    ParameterKey=LogGroupName,UsePreviousValue=true \
+    ParameterKey=LogGroupNames,UsePreviousValue=true \
     ParameterKey=BackupS3BucketName,UsePreviousValue=true \
   --capabilities CAPABILITY_IAM \
   --region us-east-2

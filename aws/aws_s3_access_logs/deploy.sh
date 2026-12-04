@@ -15,11 +15,15 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
 STREAM_NAME="s3-access-logs"
 LOG_PREFIX="s3-access-logs/"
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 TEMPLATE_FILE="s3-access-logs-to-openobserve.yaml"
 
 # Global variables
@@ -241,7 +245,7 @@ create_stack() {
             ParameterKey=OpenObserveEndpoint,ParameterValue="$OPENOBSERVE_ENDPOINT" \
             ParameterKey=OpenObserveAccessKey,ParameterValue="$OPENOBSERVE_ACCESS_KEY" \
             ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
-            ParameterKey=SourceBucketName,ParameterValue="$SOURCE_BUCKET" \
+            ParameterKey=SourceBucketNames,ParameterValue="$SOURCE_BUCKET" \
             ParameterKey=LogDestinationBucketName,ParameterValue="$LOG_DESTINATION_BUCKET" \
             ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
             ParameterKey=LogPrefix,ParameterValue="$LOG_PREFIX" \

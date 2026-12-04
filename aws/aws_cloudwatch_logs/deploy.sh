@@ -15,13 +15,18 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
-STREAM_NAME="cloudwatch-logs"
-LOG_GROUP_NAME=""  # Will prompt if not set
-FILTER_PATTERN=""
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
+STREAM_NAME="${STREAM_NAME:-cloudwatch-logs}"
+# Comma separated, up to 50; LOG_GROUP_NAME is still accepted for older invocations. Prompts if empty.
+LOG_GROUP_NAMES="${LOG_GROUP_NAMES:-${LOG_GROUP_NAME:-}}"
+FILTER_PATTERN="${FILTER_PATTERN:-}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 AWS_REGION="${AWS_REGION:-us-east-2}"
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 
 # Global variables
 STACK_NAME=""  # Will be set based on log group name
@@ -102,49 +107,61 @@ check_credentials() {
     print_info "Region: $AWS_REGION"
 }
 
-# Get log group name from user
+# Get log group names from user
 get_log_group() {
     print_header "CloudWatch Log Group Configuration"
 
-    # If log group name is already set, use it
-    if [ -n "$LOG_GROUP_NAME" ]; then
-        print_info "Using configured log group: $LOG_GROUP_NAME"
+    if [ -n "$LOG_GROUP_NAMES" ]; then
+        print_info "Using configured log groups: $LOG_GROUP_NAMES"
     else
-        # List existing log groups
         print_info "Listing CloudWatch Log Groups..."
         echo ""
         aws logs describe-log-groups --profile "$AWS_PROFILE" --region "$AWS_REGION" \
             --query 'logGroups[*].logGroupName' --output text | tr '\t' '\n' | head -20
         echo ""
 
-        echo "Enter the CloudWatch Log Group name to stream logs from:"
-        read -p "Log Group Name: " input_log_group
+        echo "Enter the CloudWatch Log Group names to stream (up to 50, comma separated, no spaces):"
+        read -p "Log Group Names: " LOG_GROUP_NAMES
 
-        if [ -z "$input_log_group" ]; then
-            print_error "Log group name cannot be empty"
+        if [ -z "$LOG_GROUP_NAMES" ]; then
+            print_error "At least one log group name is required"
+            print_info "To stream every log group in the region, deploy ../aws_cloudwatch_logs_account_wide instead"
             exit 1
         fi
-
-        LOG_GROUP_NAME="$input_log_group"
     fi
 
-    print_info "Using Log Group: $LOG_GROUP_NAME"
-
-    # Check if log group exists
-    if aws logs describe-log-groups --profile "$AWS_PROFILE" --region "$AWS_REGION" --log-group-name-prefix "$LOG_GROUP_NAME" --query "logGroups[?logGroupName=='$LOG_GROUP_NAME']" --output text | grep -q "$LOG_GROUP_NAME"; then
-        print_success "Log group '$LOG_GROUP_NAME' exists"
-    else
-        print_info "Log group '$LOG_GROUP_NAME' will be created"
+    IFS=',' read -r -a LOG_GROUPS <<< "$LOG_GROUP_NAMES"
+    if [ ${#LOG_GROUPS[@]} -gt 50 ]; then
+        print_error "At most 50 log groups per stack (got ${#LOG_GROUPS[@]})"
+        exit 1
     fi
 
-    # Generate unique stack name from log group name
-    # Convert /aws/lambda/my-app to cw-logs-aws-lambda-my-app
-    STACK_NAME_SUFFIX=$(echo "$LOG_GROUP_NAME" | sed 's/[^a-zA-Z0-9-]/-/g' | sed 's/^-//' | sed 's/-$//' | tr '[:upper:]' '[:lower:]')
+    # The template only subscribes existing log groups, so a missing one would fail mid-deploy.
+    MISSING=()
+    for group in "${LOG_GROUPS[@]}"; do
+        if aws logs describe-log-groups --profile "$AWS_PROFILE" --region "$AWS_REGION" --log-group-name-prefix "$group" --query "logGroups[?logGroupName=='$group'].logGroupName" --output text | grep -qxF "$group"; then
+            print_success "Log group '$group' exists"
+        else
+            MISSING+=("$group")
+        fi
+    done
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        print_error "These log groups do not exist in $AWS_REGION: ${MISSING[*]}"
+        exit 1
+    fi
+
+    # /aws/lambda/my-app becomes cw-logs-aws-lambda-my-app; extra groups add a -plus-N suffix.
+    FIRST_GROUP="${LOG_GROUPS[0]}"
+    STACK_NAME_SUFFIX=$(echo "$FIRST_GROUP" | sed 's/[^a-zA-Z0-9-]/-/g' | sed 's/^-*//' | sed 's/-*$//' | tr '[:upper:]' '[:lower:]')
     STACK_NAME="cw-logs-${STACK_NAME_SUFFIX}"
+    if [ ${#LOG_GROUPS[@]} -gt 1 ]; then
+        STACK_NAME="${STACK_NAME}-plus-$(( ${#LOG_GROUPS[@]} - 1 ))"
+    fi
 
-    # Limit stack name to 128 characters (CloudFormation limit)
-    if [ ${#STACK_NAME} -gt 128 ]; then
-        STACK_NAME="${STACK_NAME:0:128}"
+    # Child resource names append up to ~20 characters to the stack name and are capped at 64.
+    if [ ${#STACK_NAME} -gt 40 ]; then
+        STACK_NAME="${STACK_NAME:0:40}"
+        STACK_NAME="${STACK_NAME%-}"
     fi
 
     print_info "Stack Name: $STACK_NAME"
@@ -153,6 +170,11 @@ get_log_group() {
 # Get filter pattern
 get_filter_pattern() {
     print_header "Log Filter Configuration"
+
+    if [ -n "$FILTER_PATTERN" ]; then
+        print_info "Using configured filter pattern: $FILTER_PATTERN"
+        return
+    fi
 
     echo "Enter a CloudWatch Logs filter pattern (optional):"
     echo "Examples:"
@@ -170,17 +192,6 @@ get_filter_pattern() {
     else
         print_info "Filter Pattern: $FILTER_PATTERN"
     fi
-}
-
-# Generate unique S3 bucket name
-generate_bucket_name() {
-    print_header "Generating S3 Bucket Name"
-
-    TIMESTAMP=$(date +%s)
-    BACKUP_BUCKET="cw-logs-backup-${ACCOUNT_ID}-${TIMESTAMP}"
-
-    print_success "Generated unique bucket name"
-    print_info "Backup Bucket: $BACKUP_BUCKET"
 }
 
 # Configure Kinesis settings
@@ -255,27 +266,35 @@ check_existing_stack() {
     fi
 }
 
+param_json() {
+    local value=${2//\\/\\\\}
+    value=${value//\"/\\\"}
+    printf '{"ParameterKey":"%s","ParameterValue":"%s"}' "$1" "$value"
+}
+
 # Create CloudFormation stack
 create_stack() {
     print_header "Creating CloudWatch Logs Stack"
 
     print_info "Stack Name: $STACK_NAME"
     print_info "Template: $TEMPLATE_FILE"
-    print_info "Log Group: $LOG_GROUP_NAME"
+    print_info "Log Groups: $LOG_GROUP_NAMES"
+
+    # JSON instead of shorthand so commas and quotes in log group names or filter patterns survive.
+    # BackupS3BucketName is left at its default so the template creates a fresh bucket.
+    PARAMS="[$(param_json OpenObserveEndpoint "$OPENOBSERVE_ENDPOINT")"
+    PARAMS+=",$(param_json OpenObserveAccessKey "$OPENOBSERVE_ACCESS_KEY")"
+    PARAMS+=",$(param_json StreamName "$STREAM_NAME")"
+    PARAMS+=",$(param_json LogGroupNames "$LOG_GROUP_NAMES")"
+    PARAMS+=",$(param_json ShardCount "$SHARD_COUNT")"
+    PARAMS+=",$(param_json FilterPattern "$FILTER_PATTERN")]"
 
     aws cloudformation create-stack \
         --profile "$AWS_PROFILE" \
         --region "$AWS_REGION" \
         --stack-name "$STACK_NAME" \
         --template-body file://"$TEMPLATE_FILE" \
-        --parameters \
-            ParameterKey=OpenObserveEndpoint,ParameterValue="$OPENOBSERVE_ENDPOINT" \
-            ParameterKey=OpenObserveAccessKey,ParameterValue="$OPENOBSERVE_ACCESS_KEY" \
-            ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
-            ParameterKey=LogGroupName,ParameterValue="$LOG_GROUP_NAME" \
-            ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
-            ParameterKey=ShardCount,ParameterValue="$SHARD_COUNT" \
-            ParameterKey=FilterPattern,ParameterValue="$FILTER_PATTERN" \
+        --parameters "$PARAMS" \
         --capabilities CAPABILITY_IAM
 
     print_success "Stack creation initiated"
@@ -328,6 +347,13 @@ get_outputs() {
         --stack-name "$STACK_NAME" \
         --query 'Stacks[0].Outputs' \
         --output table
+
+    BACKUP_BUCKET=$(aws cloudformation describe-stacks \
+        --profile "$AWS_PROFILE" \
+        --region "$AWS_REGION" \
+        --stack-name "$STACK_NAME" \
+        --query "Stacks[0].Outputs[?OutputKey=='BackupS3BucketName'].OutputValue" \
+        --output text)
 }
 
 # Print next steps
@@ -340,7 +366,7 @@ print_next_steps() {
     echo ""
     echo -e "${GREEN}2. Test by writing to CloudWatch Logs:${NC}"
     echo "   aws logs put-log-events \\"
-    echo "     --log-group-name $LOG_GROUP_NAME \\"
+    echo "     --log-group-name $FIRST_GROUP \\"
     echo "     --log-stream-name test-stream \\"
     echo "     --log-events timestamp=\$(date +%s)000,message=\"Test log message\""
     echo ""
@@ -365,12 +391,12 @@ print_summary() {
     print_header "Deployment Summary"
 
     echo -e "${CYAN}Stack Name:${NC} $STACK_NAME"
-    echo -e "${CYAN}Log Group:${NC} $LOG_GROUP_NAME"
+    echo -e "${CYAN}Log Groups:${NC} $LOG_GROUP_NAMES"
     echo -e "${CYAN}OpenObserve Stream:${NC} $STREAM_NAME"
     echo -e "${CYAN}Kinesis Shards:${NC} $SHARD_COUNT"
     echo -e "${CYAN}Backup Bucket:${NC} $BACKUP_BUCKET"
     echo -e "${CYAN}Filter Pattern:${NC} ${FILTER_PATTERN:-None (all logs)}"
-    echo -e "${CYAN}Estimated Cost:${NC} ~\$$(( 30 * SHARD_COUNT + 15 ))/month (per log group)"
+    echo -e "${CYAN}Estimated Cost:${NC} ~\$$(( 30 * SHARD_COUNT + 15 ))/month "
 }
 
 # Cleanup on error
@@ -390,7 +416,6 @@ main() {
     get_log_group
     get_filter_pattern
     validate_template
-    generate_bucket_name
     configure_kinesis
     check_existing_stack
     create_stack
@@ -401,9 +426,9 @@ main() {
 
     print_header "Deployment Complete!"
     print_success "Stack '$STACK_NAME' is ready"
-    print_success "CloudWatch Logs subscription filter configured automatically"
+    print_success "CloudWatch Logs subscription filters configured for ${#LOG_GROUPS[@]} log group(s)"
     echo ""
-    echo -e "${CYAN}To deploy for another log group, run this script again${NC}"
+    echo -e "${CYAN}To stream every log group in the region instead, deploy ../aws_cloudwatch_logs_account_wide${NC}"
 }
 
 # Run main function

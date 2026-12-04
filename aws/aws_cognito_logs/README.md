@@ -124,7 +124,7 @@ Transformed events sent to OpenObserve have the following structure:
 ### 1. Clone or Download the Repository
 
 ```bash
-cd /Users/mdmosaraf/Documents/cloudformation/aws_cognito_logs
+cd aws/aws_cognito_logs
 ```
 
 ### 2. Make Scripts Executable
