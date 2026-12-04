@@ -16,7 +16,7 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 REGION="us-east-1"  # Route53 is a global service, resources must be in us-east-1
 
 # Functions

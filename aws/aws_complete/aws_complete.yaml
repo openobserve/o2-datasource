@@ -1,9 +1,14 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   Master template to deploy all OpenObserve AWS data source integrations as nested stacks.
-  Enable each service by setting the corresponding Enable* parameter to 'true' and providing
-  the required service-specific parameters. All individual templates must be uploaded to S3
-  before deploying this master stack (use deploy.sh to automate this).
+  Enable each service by setting the corresponding Enable* parameter to 'true'.
+  BLANK = ALL: for CloudWatch Logs, VPC Flow Logs, Route53, EC2, EventBridge and Cognito you can leave
+  the resource field blank to cover every current and future resource in the region. RDS blank covers
+  every /aws/rds/ log group. API Gateway, CloudFront, DynamoDB, S3 Access Logs,
+  Kinesis, CloudTrail and WAF need the resources named, because AWS has no account-wide switch
+  for them and enabling them changes settings on your existing resources. ALB needs no input:
+  it creates the log bucket, and you point each load balancer's access logging at it.
+  All individual templates must be uploaded to S3 before deploying this master stack (use deploy.sh).
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -43,7 +48,7 @@ Metadata:
           - EnableCloudWatchMetrics
           - EnableWAF
       - Label:
-          default: 'API Gateway Parameters'
+          default: 'API Gateway Parameters (API IDs + stages required)'
         Parameters:
           - ApiGatewayId
           - ApiGatewayStageName
@@ -51,14 +56,14 @@ Metadata:
           - ApiGatewayStreamName
           - ApiGatewayShardCount
       - Label:
-          default: 'CloudFront Parameters'
+          default: 'CloudFront Parameters (distribution IDs required)'
         Parameters:
           - CloudFrontDistributionIds
           - CloudFrontBackupBucket
           - CloudFrontStreamName
           - CloudFrontShardCount
       - Label:
-          default: 'CloudWatch Logs Parameters'
+          default: 'CloudWatch Logs Parameters (blank log groups = ALL log groups)'
         Parameters:
           - CloudWatchLogGroupNames
           - CloudWatchBackupBucket
@@ -66,37 +71,37 @@ Metadata:
           - CloudWatchShardCount
           - CloudWatchFilterPattern
       - Label:
-          default: 'Cognito Parameters'
+          default: 'Cognito Parameters (blank pool ID = ALL user pools)'
         Parameters:
           - CognitoUserPoolId
           - CognitoStreamName
       - Label:
-          default: 'DynamoDB Parameters'
+          default: 'DynamoDB Parameters (table names required)'
         Parameters:
           - DynamoDBTableNames
           - DynamoDBBackupBucket
           - DynamoDBStreamName
           - DynamoDBShardCount
       - Label:
-          default: 'EC2 Parameters'
+          default: 'EC2 Parameters (blank tag key = ALL SSM-managed instances)'
         Parameters:
           - EC2TargetTagKey
           - EC2TargetTagValue
           - EC2LogGroupPrefix
       - Label:
-          default: 'EventBridge Parameters'
+          default: 'EventBridge Parameters (blank pattern = ALL events)'
         Parameters:
           - EventBridgeRuleName
           - EventBridgeEventPattern
           - EventBridgeBackupBucket
           - EventBridgeStreamName
       - Label:
-          default: 'Kinesis Stream Parameters'
+          default: 'Kinesis Stream Parameters (stream ARN required)'
         Parameters:
           - KinesisStreamArn
           - KinesisStreamName
       - Label:
-          default: 'RDS Parameters'
+          default: 'RDS Parameters (blank log groups = ALL RDS log groups)'
         Parameters:
           - RDSLogGroupNames
           - RDSBackupBucket
@@ -104,14 +109,14 @@ Metadata:
           - RDSFilterPattern
           - RDSInstanceIdentifier
       - Label:
-          default: 'Route53 Parameters'
+          default: 'Route53 Parameters (blank zone IDs = ALL public zones; us-east-1 only)'
         Parameters:
           - Route53HostedZoneIds
           - Route53BackupBucket
           - Route53StreamName
           - Route53ShardCount
       - Label:
-          default: 'S3 Access Logs Parameters'
+          default: 'S3 Access Logs Parameters (source buckets required)'
         Parameters:
           - S3SourceBucketNames
           - S3LogDestinationBucket
@@ -119,16 +124,17 @@ Metadata:
           - S3StreamName
           - S3LogPrefix
       - Label:
-          default: 'VPC Flow Logs Parameters'
+          default: 'VPC Flow Logs Parameters (blank VPC IDs = ALL VPCs)'
         Parameters:
           - VpcIds
           - VPCBackupBucket
           - VPCStreamName
           - VPCTrafficType
       - Label:
-          default: 'ALB Parameters'
+          default: 'ALB Parameters (all optional; point your load balancers at the created bucket)'
         Parameters:
           - ALBS3BucketName
+          - ALBStreamName
           - ALBAWSAccountId
           - ALBELBAccountId
           - ALBAccessLogsPrefix
@@ -136,7 +142,7 @@ Metadata:
           - ALBBasicAuthUsername
           - ALBBasicAuthPassword
       - Label:
-          default: 'CloudTrail Parameters'
+          default: 'CloudTrail Parameters (trail bucket required)'
         Parameters:
           - CloudTrailS3BucketName
           - CloudTrailS3BackupBucket
@@ -145,7 +151,7 @@ Metadata:
         Parameters:
           - CloudWatchMetricsS3BackupBucket
       - Label:
-          default: 'WAF Parameters'
+          default: 'WAF Parameters (WAF log bucket required)'
         Parameters:
           - WAFS3BucketName
           - WAFS3BackupBucket
@@ -172,6 +178,54 @@ Metadata:
         default: 'OpenObserve Access Key (base64)'
       Environment:
         default: 'Deployment Environment'
+      ApiGatewayId:
+        default: 'API Gateway REST API IDs (required, comma separated)'
+      ApiGatewayStageName:
+        default: 'API Gateway stage names (required, same order as the IDs)'
+      CloudFrontDistributionIds:
+        default: 'CloudFront distribution IDs (required, comma separated)'
+      CloudWatchLogGroupNames:
+        default: 'CloudWatch log groups (blank = ALL log groups)'
+      CloudWatchBackupBucket:
+        default: 'CloudWatch Logs backup bucket (blank = create one)'
+      CognitoUserPoolId:
+        default: 'Cognito user pool ID (blank = ALL user pools)'
+      DynamoDBTableNames:
+        default: 'DynamoDB table names (required, comma separated)'
+      EC2TargetTagKey:
+        default: 'EC2 tag key to target (blank = ALL SSM-managed instances)'
+      EC2TargetTagValue:
+        default: 'EC2 tag value (only with a tag key)'
+      EventBridgeRuleName:
+        default: 'EventBridge rule name (blank = generated)'
+      EventBridgeEventPattern:
+        default: 'EventBridge event pattern (blank = ALL events)'
+      KinesisStreamArn:
+        default: 'Kinesis stream ARN to forward (required)'
+      RDSLogGroupNames:
+        default: 'RDS log groups (blank = ALL /aws/rds/ log groups)'
+      Route53HostedZoneIds:
+        default: 'Route53 hosted zone IDs (blank = ALL public zones; us-east-1 only)'
+      S3SourceBucketNames:
+        default: 'S3 buckets to collect access logs from (required)'
+      S3LogDestinationBucket:
+        default: 'NEW bucket for S3 access log files (required)'
+      VpcIds:
+        default: 'VPC IDs (blank = ALL VPCs)'
+      ALBS3BucketName:
+        default: 'ALB log bucket name (blank = generated)'
+      ALBAWSAccountId:
+        default: 'Account owning the load balancers (blank = this account)'
+      ALBELBAccountId:
+        default: 'ELB account ID for the region (blank = looked up)'
+      ALBBasicAuthUsername:
+        default: 'OpenObserve username for ALB (blank = use access key)'
+      ALBBasicAuthPassword:
+        default: 'OpenObserve password for ALB (blank = use access key)'
+      CloudTrailS3BucketName:
+        default: 'Existing CloudTrail log bucket (required)'
+      WAFS3BucketName:
+        default: 'Existing WAF log bucket (required)'
 
 Parameters:
 
@@ -220,13 +274,13 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream API Gateway access logs to OpenObserve'
+    Description: 'Stream API Gateway access logs to OpenObserve. Needs ApiGatewayId + ApiGatewayStageName: access logging is a per-stage setting, so there is no account-wide option.'
 
   EnableCloudFront:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream CloudFront real-time logs to OpenObserve via Kinesis'
+    Description: 'Stream CloudFront real-time logs to OpenObserve via Kinesis. If true, you MUST fill in CloudFrontDistributionIds below, or the stack is rejected before anything is created (real-time logging is attached per distribution, so there is no account-wide option). Set to false if you do not have distribution IDs to hand.'
 
   EnableCloudWatchLogs:
     Type: String
@@ -238,67 +292,67 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream Cognito authentication events to OpenObserve via EventBridge + Firehose'
+    Description: 'Stream Cognito authentication events to OpenObserve via EventBridge + Firehose. Leave CognitoUserPoolId blank for ALL user pools, including new ones.'
 
   EnableDynamoDB:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream DynamoDB change events to OpenObserve via Kinesis + Firehose'
+    Description: 'Stream DynamoDB change events to OpenObserve via Kinesis + Firehose. Needs DynamoDBTableNames: streaming must be switched on per table, so there is no account-wide option.'
 
   EnableEC2:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Install CloudWatch Agent on tagged EC2 instances via SSM'
+    Description: 'Install CloudWatch Agent on EC2 instances via SSM. Leave EC2TargetTagKey blank for ALL SSM-managed instances, including ones launched later; set a tag to limit it.'
 
   EnableEventBridge:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Forward EventBridge events to OpenObserve via Firehose'
+    Description: 'Forward EventBridge events to OpenObserve via Firehose. Leave EventBridgeEventPattern blank for ALL events on the default bus.'
 
   EnableKinesisStream:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Consume an existing Kinesis Data Stream and forward to OpenObserve via Firehose'
+    Description: 'Consume an existing Kinesis Data Stream and forward to OpenObserve via Firehose. Needs KinesisStreamArn: it reads the one stream you choose.'
 
   EnableRDS:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream RDS CloudWatch logs to OpenObserve via Kinesis + Firehose'
+    Description: 'Stream RDS CloudWatch logs to OpenObserve via Kinesis + Firehose. Leave RDSLogGroupNames blank for ALL /aws/rds/ log groups, including new ones. RDS only writes logs you export: switch on Log exports for each DB instance or cluster in the RDS console.'
 
   EnableRoute53:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream Route53 DNS query logs to OpenObserve via Kinesis + Firehose'
+    Description: 'Stream Route53 DNS query logs to OpenObserve via Kinesis + Firehose. Leave Route53HostedZoneIds blank for ALL public hosted zones, including new ones. Deploy in us-east-1.'
 
   EnableS3AccessLogs:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Process S3 server access logs and forward to OpenObserve via Lambda + Firehose'
+    Description: 'Process S3 server access logs and forward to OpenObserve via Lambda + Firehose. Needs S3SourceBucketNames: access logging is a per-bucket setting, so there is no account-wide option.'
 
   EnableVPCFlowLogs:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream VPC Flow Logs directly to OpenObserve via Firehose'
+    Description: 'Stream VPC Flow Logs directly to OpenObserve via Firehose. Leave VpcIds blank for ALL VPCs in the region, including new ones.'
 
   EnableALB:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Process ALB access logs from S3 and forward to OpenObserve via Lambda'
+    Description: 'Process ALB access and connection logs from S3 and forward to OpenObserve via Lambda. Creates the log bucket for you; nothing is required. Afterwards, turn on access logging on each load balancer and point it at the bucket shown in the stack outputs (logging is a per-load-balancer setting).'
 
   EnableCloudTrail:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream CloudTrail logs from existing S3 bucket to OpenObserve via Lambda + Firehose'
+    Description: 'Stream CloudTrail logs from existing S3 bucket to OpenObserve via Lambda + Firehose. Needs the bucket your trail writes to; one trail already covers the whole account.'
 
   EnableCloudWatchMetrics:
     Type: String
@@ -310,7 +364,7 @@ Parameters:
     Type: String
     Default: 'false'
     AllowedValues: ['true', 'false']
-    Description: 'Stream WAF logs from existing S3 bucket to OpenObserve via Lambda + Firehose'
+    Description: 'Stream WAF logs from existing S3 bucket to OpenObserve via Lambda + Firehose. Needs the bucket your web ACLs log to.'
 
   # ============================================================
   # API Gateway Parameters
@@ -320,7 +374,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9]+(,[A-Za-z0-9]+){0,4}$'
     ConstraintDescription: 'Up to 5 API Gateway IDs, comma separated, no spaces'
-    Description: '[API Gateway] REST API Gateway ID (required when EnableApiGateway=true). Up to 5, comma separated with no spaces (e.g., abc123,def456), paired by position with ApiGatewayStageName.'
+    Description: '[API Gateway] REQUIRED — REST API Gateway ID (no account-wide option: access logging is set per stage). Up to 5, comma separated with no spaces (e.g., abc123,def456), paired by position with ApiGatewayStageName.'
 
   ApiGatewayStageName:
     Type: String
@@ -354,7 +408,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Z0-9]{13,14}(,[A-Z0-9]{13,14}){0,9}$'
     ConstraintDescription: 'Up to 10 CloudFront distribution IDs, comma separated, no spaces'
-    Description: '[CloudFront] Distribution IDs — up to 10, comma separated (attach the RealtimeLogConfig to each yourself; required when EnableCloudFront=true)'
+    Description: '[CloudFront] REQUIRED when EnableCloudFront=true, otherwise the stack is rejected. Distribution IDs, up to 10, comma separated, no spaces (e.g., E1ABCDEF2GHIJK,E2LMNOPQ3RSTUV). Find them in the CloudFront console > Distributions > ID column, or run: aws cloudfront list-distributions --query "DistributionList.Items[].Id". After deploy, attach the real-time log config from the stack outputs to each distribution.'
 
   CloudFrontDistributionId:
     Type: String
@@ -425,7 +479,7 @@ Parameters:
   CognitoUserPoolId:
     Type: String
     Default: ''
-    Description: '[Cognito] User Pool ID to monitor (leave empty to monitor all pools)'
+    Description: '[Cognito] OPTIONAL — User Pool ID to monitor. LEAVE BLANK for ALL user pools in the region, including pools created later.'
 
   CognitoStreamName:
     Type: String
@@ -440,7 +494,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[a-zA-Z0-9_.-]{3,255}(,[a-zA-Z0-9_.-]{3,255}){0,49}$'
     ConstraintDescription: 'Up to 50 table names, comma separated, no spaces'
-    Description: '[DynamoDB] Table names — up to 50, comma separated (run enable-kinesis-streaming-destination on each; required when EnableDynamoDB=true)'
+    Description: '[DynamoDB] REQUIRED — Table names, up to 50, comma separated (no account-wide option: run enable-kinesis-streaming-destination on each table)'
 
   DynamoDBTableName:
     Type: String
@@ -471,13 +525,13 @@ Parameters:
   # ============================================================
   EC2TargetTagKey:
     Type: String
-    Default: 'monitoring'
-    Description: '[EC2] Tag key used to identify instances for CloudWatch Agent installation'
+    Default: ''
+    Description: '[EC2] OPTIONAL — tag key that limits which instances get the CloudWatch Agent (e.g., monitoring). LEAVE BLANK for ALL SSM-managed instances in the region, including instances launched later.'
 
   EC2TargetTagValue:
     Type: String
-    Default: 'enabled'
-    Description: '[EC2] Tag value used to identify instances for CloudWatch Agent installation'
+    Default: ''
+    Description: '[EC2] Tag value to match (e.g., enabled). Only used when EC2TargetTagKey is set.'
 
   EC2LogGroupPrefix:
     Type: String
@@ -490,12 +544,12 @@ Parameters:
   EventBridgeRuleName:
     Type: String
     Default: ''
-    Description: '[EventBridge] Rule name (required when EnableEventBridge=true)'
+    Description: '[EventBridge] OPTIONAL — rule name. Leave blank to have one generated.'
 
   EventBridgeEventPattern:
     Type: String
-    Default: '{"source": ["aws.ec2"]}'
-    Description: '[EventBridge] Event pattern JSON string (required when EnableEventBridge=true)'
+    Default: ''
+    Description: '[EventBridge] OPTIONAL — event pattern JSON (e.g., {"source": ["aws.ec2"]}). LEAVE BLANK for ALL events on the default bus; busy accounts should narrow it to the sources they need.'
 
   EventBridgeBackupBucket:
     Type: String
@@ -513,7 +567,7 @@ Parameters:
   KinesisStreamArn:
     Type: String
     Default: ''
-    Description: '[Kinesis] ARN of an existing Kinesis Data Stream (required when EnableKinesisStream=true)'
+    Description: '[Kinesis] REQUIRED — ARN of the existing Kinesis Data Stream to forward'
 
   KinesisStreamName:
     Type: String
@@ -528,7 +582,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9_./#-]+(,[A-Za-z0-9_./#-]+){0,49}$'
     ConstraintDescription: 'Up to 50 log group names, comma separated, no spaces'
-    Description: '[RDS] CloudWatch Log Group names to stream — up to 50, comma separated no spaces (e.g., /aws/rds/instance/db-a/error,/aws/rds/instance/db-a/slowquery). Required when EnableRDS=true.'
+    Description: '[RDS] OPTIONAL — CloudWatch Log Group names to stream, up to 50, comma separated no spaces (e.g., /aws/rds/instance/db-a/error,/aws/rds/instance/db-a/slowquery). LEAVE BLANK for ALL /aws/rds/ log groups in the region, including ones created later. When CloudWatch Logs account-wide mode is also enabled, RDS logs arrive through it instead, so nothing is sent twice.'
 
   RDSLogGroupName:
     Type: String
@@ -565,7 +619,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^Z[A-Z0-9]+(,Z[A-Z0-9]+){0,49}$'
     ConstraintDescription: 'Up to 50 Hosted Zone IDs (each starts with Z), comma separated, no spaces'
-    Description: '[Route53] Hosted Zone IDs — up to 50, comma separated (required when EnableRoute53=true; stack must be deployed in us-east-1)'
+    Description: '[Route53] OPTIONAL — Hosted Zone IDs, up to 50, comma separated. LEAVE BLANK for ALL public hosted zones, including zones created later. Query logging is switched on for you; zones already logging elsewhere are skipped. Private zones are not covered. Stack must be deployed in us-east-1.'
 
   Route53HostedZoneId:
     Type: String
@@ -599,7 +653,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](,[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]){0,49}$'
     ConstraintDescription: 'Up to 50 source bucket names, comma separated, no spaces'
-    Description: '[S3 Access Logs] Source bucket names — up to 50, comma separated (enable server access logging on each yourself; required when EnableS3AccessLogs=true)'
+    Description: '[S3 Access Logs] REQUIRED — Source bucket names, up to 50, comma separated (no account-wide option: enable server access logging on each bucket yourself)'
 
   S3SourceBucketName:
     Type: String
@@ -635,8 +689,8 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^$|^vpc-[0-9a-f]{8,17}(,vpc-[0-9a-f]{8,17}){0,49}$'
-    ConstraintDescription: 'Up to 50 VPC IDs, comma separated, no spaces (format: vpc-xxxxxxxx)'
-    Description: '[VPC Flow Logs] VPC IDs to monitor — up to 50, comma separated no spaces (e.g., vpc-abc123def456,vpc-abc123def457). Required when EnableVPCFlowLogs=true.'
+    ConstraintDescription: 'Up to 50 VPC IDs, comma separated, no spaces (format: vpc-xxxxxxxx), or blank for all VPCs'
+    Description: '[VPC Flow Logs] OPTIONAL — VPC IDs to monitor, up to 50, comma separated no spaces (e.g., vpc-abc123def456,vpc-abc123def457). LEAVE BLANK for ALL VPCs in the region, including VPCs created later (picked up within 15 minutes). Existing flow logs are left untouched.'
 
   VpcId:
     Type: String
@@ -667,17 +721,22 @@ Parameters:
   ALBS3BucketName:
     Type: String
     Default: ''
-    Description: '[ALB] S3 bucket name for ALB access logs (required when EnableALB=true)'
+    Description: '[ALB] OPTIONAL — name for the NEW S3 bucket your load balancers will log to. Leave blank to generate one (shown in the ALB stack outputs).'
+
+  ALBStreamName:
+    Type: String
+    Default: 'alb_logs'
+    Description: '[ALB] OpenObserve stream name'
 
   ALBAWSAccountId:
     Type: String
     Default: ''
-    Description: '[ALB] AWS Account ID where the ALB resides'
+    Description: '[ALB] OPTIONAL — account that owns the load balancers. Leave blank to use this account.'
 
   ALBELBAccountId:
     Type: String
     Default: ''
-    Description: '[ALB] ELB service account ID for your region (see https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html)'
+    Description: '[ALB] OPTIONAL — ELB service account ID for your region. Leave blank to look it up automatically (see https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html)'
 
   ALBAccessLogsPrefix:
     Type: String
@@ -692,13 +751,13 @@ Parameters:
   ALBBasicAuthUsername:
     Type: String
     Default: ''
-    Description: '[ALB] OpenObserve username for basic auth (required when EnableALB=true)'
+    Description: '[ALB] OPTIONAL — OpenObserve username. Leave blank to reuse OpenObserveAccessKey.'
 
   ALBBasicAuthPassword:
     Type: String
     NoEcho: true
     Default: ''
-    Description: '[ALB] OpenObserve password for basic auth (required when EnableALB=true)'
+    Description: '[ALB] OPTIONAL — OpenObserve password. Leave blank to reuse OpenObserveAccessKey.'
 
   # ============================================================
   # CloudTrail Parameters
@@ -771,7 +830,16 @@ Conditions:
   DeployEC2:              !Equals [!Ref EnableEC2, 'true']
   DeployEventBridge:      !Equals [!Ref EnableEventBridge, 'true']
   DeployKinesisStream:    !Equals [!Ref EnableKinesisStream, 'true']
-  DeployRDS:              !Equals [!Ref EnableRDS, 'true']
+  # RDS with no log groups named rides on the CloudWatch Logs account policy when that is deployed,
+  # otherwise its own stack discovers /aws/rds/ log groups; doing both would send every line twice.
+  RDSViaCloudWatchAccountWide: !And
+    - !Equals [!Ref EnableRDS, 'true']
+    - !Equals [!Ref RDSLogGroupNames, '']
+    - !Equals [!Ref RDSLogGroupName, '']
+    - !Condition DeployCloudWatchLogsAccountWide
+  DeployRDS: !And
+    - !Equals [!Ref EnableRDS, 'true']
+    - !Not [!Condition RDSViaCloudWatchAccountWide]
   DeployRoute53:          !Equals [!Ref EnableRoute53, 'true']
   DeployS3AccessLogs:     !Equals [!Ref EnableS3AccessLogs, 'true']
   DeployVPCFlowLogs:      !Equals [!Ref EnableVPCFlowLogs, 'true']
@@ -793,7 +861,7 @@ Rules:
   ValidateCloudFront:
     RuleCondition: !Equals [!Ref EnableCloudFront, 'true']
     Assertions:
-      - {AssertDescription: 'CloudFrontDistributionIds required when EnableCloudFront=true (or the deprecated CloudFrontDistributionId)', Assert: !Or [!Not [!Equals [!Ref CloudFrontDistributionIds, '']], !Not [!Equals [!Ref CloudFrontDistributionId, '']]]}
+      - {AssertDescription: 'CloudFront is enabled but CloudFrontDistributionIds is empty. Enter your distribution IDs (CloudFront console > Distributions > ID column), or set EnableCloudFront=false.', Assert: !Or [!Not [!Equals [!Ref CloudFrontDistributionIds, '']], !Not [!Equals [!Ref CloudFrontDistributionId, '']]]}
   # ValidateCloudWatchLogs — no assertions needed anymore.
   # CloudWatchLogGroupNames blank is valid (selects account-wide mode).
   # CloudWatchBackupBucket blank is valid (nested template auto-creates a
@@ -803,39 +871,19 @@ Rules:
     RuleCondition: !Equals [!Ref EnableDynamoDB, 'true']
     Assertions:
       - {AssertDescription: 'DynamoDBTableNames required when EnableDynamoDB=true (or the deprecated DynamoDBTableName)',   Assert: !Or [!Not [!Equals [!Ref DynamoDBTableNames, '']], !Not [!Equals [!Ref DynamoDBTableName, '']]]}
-  ValidateEventBridge:
-    RuleCondition: !Equals [!Ref EnableEventBridge, 'true']
-    Assertions:
-      - {AssertDescription: 'EventBridgeRuleName required when EnableEventBridge=true',    Assert: !Not [!Equals [!Ref EventBridgeRuleName, '']]}
   ValidateKinesisStream:
     RuleCondition: !Equals [!Ref EnableKinesisStream, 'true']
     Assertions:
       - {AssertDescription: 'KinesisStreamArn required when EnableKinesisStream=true', Assert: !Not [!Equals [!Ref KinesisStreamArn, '']]}
-  ValidateRDS:
-    RuleCondition: !Equals [!Ref EnableRDS, 'true']
-    Assertions:
-      - {AssertDescription: 'RDSLogGroupNames required when EnableRDS=true (or the deprecated RDSLogGroupName)', Assert: !Or [!Not [!Equals [!Ref RDSLogGroupNames, '']], !Not [!Equals [!Ref RDSLogGroupName, '']]]}
   ValidateRoute53:
     RuleCondition: !Equals [!Ref EnableRoute53, 'true']
     Assertions:
-      - {AssertDescription: 'Route53HostedZoneIds required when EnableRoute53=true (or the deprecated Route53HostedZoneId)', Assert: !Or [!Not [!Equals [!Ref Route53HostedZoneIds, '']], !Not [!Equals [!Ref Route53HostedZoneId, '']]]}
+      - {AssertDescription: 'Route53 query logging only works when this stack is deployed in us-east-1', Assert: !Equals [!Ref 'AWS::Region', 'us-east-1']}
   ValidateS3AccessLogs:
     RuleCondition: !Equals [!Ref EnableS3AccessLogs, 'true']
     Assertions:
       - {AssertDescription: 'S3SourceBucketNames required when EnableS3AccessLogs=true (or the deprecated S3SourceBucketName)',     Assert: !Or [!Not [!Equals [!Ref S3SourceBucketNames, '']], !Not [!Equals [!Ref S3SourceBucketName, '']]]}
       - {AssertDescription: 'S3LogDestinationBucket required when EnableS3AccessLogs=true',  Assert: !Not [!Equals [!Ref S3LogDestinationBucket, '']]}
-  ValidateVPCFlowLogs:
-    RuleCondition: !Equals [!Ref EnableVPCFlowLogs, 'true']
-    Assertions:
-      - {AssertDescription: 'VpcIds required when EnableVPCFlowLogs=true (or the deprecated VpcId)',          Assert: !Or [!Not [!Equals [!Ref VpcIds, '']], !Not [!Equals [!Ref VpcId, '']]]}
-  ValidateALB:
-    RuleCondition: !Equals [!Ref EnableALB, 'true']
-    Assertions:
-      - {AssertDescription: 'ALBS3BucketName required when EnableALB=true',      Assert: !Not [!Equals [!Ref ALBS3BucketName, '']]}
-      - {AssertDescription: 'ALBAWSAccountId required when EnableALB=true',      Assert: !Not [!Equals [!Ref ALBAWSAccountId, '']]}
-      - {AssertDescription: 'ALBELBAccountId required when EnableALB=true',      Assert: !Not [!Equals [!Ref ALBELBAccountId, '']]}
-      - {AssertDescription: 'ALBBasicAuthUsername required when EnableALB=true', Assert: !Not [!Equals [!Ref ALBBasicAuthUsername, '']]}
-      - {AssertDescription: 'ALBBasicAuthPassword required when EnableALB=true', Assert: !Not [!Equals [!Ref ALBBasicAuthPassword, '']]}
   ValidateCloudTrail:
     RuleCondition: !Equals [!Ref EnableCloudTrail, 'true']
     Assertions:
@@ -1325,7 +1373,13 @@ Resources:
         ELBAccountId: !Ref ALBELBAccountId
         AccessLogsPrefix: !Ref ALBAccessLogsPrefix
         ConnectionLogsPrefix: !Ref ALBConnectionLogsPrefix
-        OpenObserveEndpoint: !Ref OpenObserveEndpoint
+        # The ALB Lambda posts JSON batches, so it needs the _json endpoint rather than the Firehose one.
+        OpenObserveEndpoint: !Sub
+          - "${Scheme}//${Host}/api/${Org}/${ALBStreamName}/_json"
+          - Scheme: !Select [0, !Split ["/", !Ref OpenObserveEndpoint]]
+            Host:   !Select [2, !Split ["/", !Ref OpenObserveEndpoint]]
+            Org:    !Select [4, !Split ["/", !Ref OpenObserveEndpoint]]
+        OpenObserveAccessKey: !Ref OpenObserveAccessKey
         BasicAuthUsername: !Ref ALBBasicAuthUsername
         BasicAuthPassword: !Ref ALBBasicAuthPassword
       TimeoutInMinutes: 30
@@ -1539,6 +1593,30 @@ Outputs:
     Description: 'WAF nested stack ID'
     Value: !Ref Waf
 
+  NextSteps:
+    Description: 'What to do next for each service you enabled (anything not listed needs no action)'
+    Value: !Join
+      - ' | '
+      - - 'Data appears in OpenObserve within a few minutes'
+        - !If [DeployApiGateway, 'API Gateway: in the API Gateway console, turn on access logging for each listed stage and send it to the log group /aws/apigateway/<api-id>/<stage> (see the API Gateway stack outputs).', !Ref AWS::NoValue]
+        - !If [DeployCloudFront, 'CloudFront: attach the real-time log config from the CloudFront stack outputs to each listed distribution (Distribution > Telemetry > Real-time logs).', !Ref AWS::NoValue]
+        - !If [DeployCloudWatchLogsAccountWide, 'CloudWatch Logs: every log group in this region now streams to OpenObserve; nothing else to do.', !Ref AWS::NoValue]
+        - !If [DeployCloudWatchLogsPerGroup, 'CloudWatch Logs: the listed log groups now stream to OpenObserve.', !Ref AWS::NoValue]
+        - !If [DeployCognito, 'Cognito: authentication events flow automatically; nothing else to do.', !Ref AWS::NoValue]
+        - !If [DeployDynamoDB, 'DynamoDB: for each listed table run aws dynamodb enable-kinesis-streaming-destination with the stream ARN from the DynamoDB stack outputs.', !Ref AWS::NoValue]
+        - !If [DeployEC2, 'EC2: instances need the SSM agent and an instance role with AmazonSSMManagedInstanceCore and CloudWatchAgentServerPolicy before the agent installs.', !Ref AWS::NoValue]
+        - !If [DeployEventBridge, 'EventBridge: matching events flow automatically; nothing else to do.', !Ref AWS::NoValue]
+        - !If [DeployKinesisStream, 'Kinesis: records on the listed stream now forward to OpenObserve.', !Ref AWS::NoValue]
+        - !If [DeployRDS, 'RDS: switch on Log exports for each DB instance or cluster in the RDS console; new /aws/rds/ log groups are picked up within 15 minutes.', !Ref AWS::NoValue]
+        - !If [RDSViaCloudWatchAccountWide, 'RDS: logs arrive through CloudWatch Logs account-wide mode; switch on Log exports for each DB instance or cluster in the RDS console.', !Ref AWS::NoValue]
+        - !If [DeployRoute53, 'Route53: query logging is switched on for the listed hosted zones, or every public zone when left blank (new zones within 15 minutes); private zones need Resolver query logging instead.', !Ref AWS::NoValue]
+        - !If [DeployS3AccessLogs, 'S3 Access Logs: switch on server access logging on each source bucket, targeting the destination bucket this stack created (see the S3 Access Logs stack outputs).', !Ref AWS::NoValue]
+        - !If [DeployVPCFlowLogs, 'VPC Flow Logs: flow logs are added to the selected VPCs (new VPCs within 15 minutes); nothing else to do.', !Ref AWS::NoValue]
+        - !If [DeployALB, 'ALB: on each load balancer, Attributes > Monitoring > turn on access logs and connection logs, pointing at the bucket in the ALB stack outputs.', !Ref AWS::NoValue]
+        - !If [DeployCloudTrail, 'CloudTrail: new log files in the trail bucket are forwarded automatically.', !Ref AWS::NoValue]
+        - !If [DeployCloudWatchMetrics, 'CloudWatch Metrics: all metrics stream automatically; nothing else to do.', !Ref AWS::NoValue]
+        - !If [DeployWAF, 'WAF: send each web ACL''s logs to the WAF bucket you entered.', !Ref AWS::NoValue]
+
   DeployedServices:
     Description: 'Comma-separated list of deployed service integrations'
     Value: !Join
@@ -1553,6 +1631,7 @@ Outputs:
         - !If [DeployEventBridge,      'EventBridge',         !Ref AWS::NoValue]
         - !If [DeployKinesisStream,    'Kinesis Stream',      !Ref AWS::NoValue]
         - !If [DeployRDS,              'RDS',                 !Ref AWS::NoValue]
+        - !If [RDSViaCloudWatchAccountWide, 'RDS (via CloudWatch Logs account-wide)', !Ref AWS::NoValue]
         - !If [DeployRoute53,          'Route53',             !Ref AWS::NoValue]
         - !If [DeployS3AccessLogs,     'S3 Access Logs',      !Ref AWS::NoValue]
         - !If [DeployVPCFlowLogs,      'VPC Flow Logs',       !Ref AWS::NoValue]

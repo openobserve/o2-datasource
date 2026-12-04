@@ -18,9 +18,10 @@ Parameters:
 
   LogGroupNames:
     Type: String
-    AllowedPattern: '^[A-Za-z0-9_./#-]+(,[A-Za-z0-9_./#-]+){0,49}$'
-    ConstraintDescription: 'Between 1 and 50 log group names, comma separated, no spaces'
-    Description: 'RDS CloudWatch Log Group names to stream. Up to 50, comma separated with no spaces (e.g., /aws/rds/instance/db-a/error,/aws/rds/instance/db-a/slowquery).'
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9_./#-]+(,[A-Za-z0-9_./#-]+){0,49}$'
+    ConstraintDescription: 'Up to 50 log group names, comma separated, no spaces, or blank for every RDS log group'
+    Description: 'RDS CloudWatch Log Group names to stream. Up to 50, comma separated with no spaces (e.g., /aws/rds/instance/db-a/error,/aws/rds/instance/db-a/slowquery). Leave blank to stream EVERY /aws/rds/ log group in this region, including ones created later (checked every 15 minutes). RDS only creates these log groups once log export is switched on for a DB instance or cluster.'
 
   ShardCount:
     Type: Number
@@ -46,9 +47,11 @@ Parameters:
 
 Conditions:
   CreateBackupBucket: !Equals [!Ref BackupS3BucketName, '']
+  AllRdsLogGroups: !Equals [!Ref LogGroupNames, '']
+  HasLogGroup1: !Not [!Condition AllRdsLogGroups]
   # Pad LogGroupNames with 49 trailing commas, then split — !Select [i, ...]
-  # returns "" for slots the user didn't fill. Slot 0 is always present
-  # because AllowedPattern requires at least one entry.
+  # returns "" for slots the user didn't fill. A blank LogGroupNames hands every
+  # RDS log group to the discovery Lambda instead.
   HasLogGroup2:   !Not [!Equals [!Select [1, !Split [",", !Join [",", [!Ref LogGroupNames, ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,"]]]], ""]]
   HasLogGroup3:   !Not [!Equals [!Select [2, !Split [",", !Join [",", [!Ref LogGroupNames, ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,"]]]], ""]]
   HasLogGroup4:   !Not [!Equals [!Select [3, !Split [",", !Join [",", [!Ref LogGroupNames, ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,"]]]], ""]]
@@ -179,7 +182,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-log-transformer'
-      Runtime: python3.11
+      Runtime: python3.13
       Handler: index.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
       Timeout: 60
@@ -418,8 +421,9 @@ Resources:
           Value: !Ref RDSInstanceIdentifier
 
   # CloudWatch Logs Subscription Filters — one per comma-separated entry
-  # in LogGroupNames. Slot 1 is always created; slots 2-50 are conditional.
+  # in LogGroupNames. All 50 slots are conditional.
   LogsSubscriptionFilter1:
+    Condition: HasLogGroup1
     Type: AWS::Logs::SubscriptionFilter
     DependsOn: [RDSLogStream, CloudWatchLogsRole]
     Properties:
@@ -918,6 +922,147 @@ Resources:
       DestinationArn: !GetAtt RDSLogStream.Arn
       RoleArn: !GetAtt CloudWatchLogsRole.Arn
 
+  # ============================================================
+  # Account-wide mode (LogGroupNames blank): subscribe every /aws/rds/ log group
+  # ============================================================
+  RdsDiscoveryRole:
+    Type: AWS::IAM::Role
+    Condition: AllRdsLogGroups
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ManageOwnSubscriptionFilters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'logs:DescribeLogGroups'
+                  - 'logs:DescribeSubscriptionFilters'
+                  - 'logs:PutSubscriptionFilter'
+                  - 'logs:DeleteSubscriptionFilter'
+                Resource: '*'
+              - Effect: Allow
+                Action: 'iam:PassRole'
+                Resource: !GetAtt CloudWatchLogsRole.Arn
+
+  RdsDiscoveryFunction:
+    Type: AWS::Lambda::Function
+    Condition: AllRdsLogGroups
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt RdsDiscoveryRole.Arn
+      Timeout: 600
+      MemorySize: 128
+      Environment:
+        Variables:
+          DESTINATION_ARN: !GetAtt RDSLogStream.Arn
+          ROLE_ARN: !GetAtt CloudWatchLogsRole.Arn
+          FILTER_PATTERN: !Ref FilterPattern
+          FILTER_NAME: !Sub '${AWS::StackName}-openobserve'
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+          import cfnresponse
+          from botocore.config import Config
+
+          # PutSubscriptionFilter is limited to a few calls per second per account.
+          logs = boto3.client('logs', config=Config(retries={'mode': 'adaptive', 'max_attempts': 10}))
+          PREFIX = '/aws/rds/'
+          FILTER_NAME = os.environ['FILTER_NAME']
+
+          def rds_log_groups():
+              for page in logs.get_paginator('describe_log_groups').paginate(logGroupNamePrefix=PREFIX):
+                  for group in page['logGroups']:
+                      yield group['logGroupName']
+
+          def filters_of(group):
+              return logs.describe_subscription_filters(logGroupName=group)['subscriptionFilters']
+
+          def reconcile():
+              added, skipped = 0, []
+              for group in rds_log_groups():
+                  existing = filters_of(group)
+                  if any(f['filterName'] == FILTER_NAME for f in existing):
+                      continue
+                  if len(existing) >= 2:
+                      skipped.append(group)
+                      continue
+                  logs.put_subscription_filter(
+                      logGroupName=group,
+                      filterName=FILTER_NAME,
+                      filterPattern=os.environ.get('FILTER_PATTERN', ''),
+                      destinationArn=os.environ['DESTINATION_ARN'],
+                      roleArn=os.environ['ROLE_ARN'])
+                  added += 1
+              print(f'Subscribed {added} new RDS log groups')
+              if skipped:
+                  print(f'Skipped (already at the 2-filter limit): {", ".join(skipped)}')
+
+          def remove_owned():
+              removed = 0
+              for group in rds_log_groups():
+                  if any(f['filterName'] == FILTER_NAME for f in filters_of(group)):
+                      logs.delete_subscription_filter(logGroupName=group, filterName=FILTER_NAME)
+                      removed += 1
+              print(f'Removed {removed} subscription filters created by this stack')
+
+          def handler(event, context):
+              if 'RequestType' not in event:
+                  reconcile()
+                  return
+              try:
+                  if event['RequestType'] == 'Delete':
+                      remove_owned()
+                  else:
+                      reconcile()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, 'rds-log-group-discovery')
+              except Exception as exc:
+                  print(f'Discovery failed: {exc}')
+                  # A failed cleanup must not block stack deletion.
+                  status = cfnresponse.SUCCESS if event['RequestType'] == 'Delete' else cfnresponse.FAILED
+                  cfnresponse.send(event, context, status, {'Error': str(exc)}, 'rds-log-group-discovery')
+
+  # Runs discovery once at deploy time, and removes this stack's filters on delete.
+  RdsDiscoveryRun:
+    Type: Custom::RdsLogGroupDiscovery
+    Condition: AllRdsLogGroups
+    Properties:
+      ServiceToken: !GetAtt RdsDiscoveryFunction.Arn
+      FilterPattern: !Ref FilterPattern
+
+  # DependsOn the run so stack deletion stops the schedule before cleanup runs.
+  RdsDiscoverySchedule:
+    Type: AWS::Events::Rule
+    Condition: AllRdsLogGroups
+    DependsOn: RdsDiscoveryRun
+    Properties:
+      Description: 'Subscribes RDS log groups created after deployment to OpenObserve'
+      ScheduleExpression: 'rate(15 minutes)'
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt RdsDiscoveryFunction.Arn
+          Id: RdsLogGroupDiscovery
+
+  RdsDiscoverySchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: AllRdsLogGroups
+    Properties:
+      FunctionName: !Ref RdsDiscoveryFunction
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt RdsDiscoverySchedule.Arn
+
 Outputs:
   RDSInstanceIdentifier:
     Description: 'RDS Instance Identifier'
@@ -925,7 +1070,7 @@ Outputs:
 
   LogGroupNames:
     Description: 'CloudWatch Log Group Names being streamed (comma separated)'
-    Value: !Ref LogGroupNames
+    Value: !If [AllRdsLogGroups, 'ALL /aws/rds/ log groups in this region (auto-discovered every 15 minutes)', !Ref LogGroupNames]
 
   KinesisStreamName:
     Description: 'Kinesis Data Stream Name'
@@ -945,4 +1090,4 @@ Outputs:
 
   NextSteps:
     Description: 'Next Steps'
-    Value: 'RDS logs from the specified CloudWatch Log Groups will now be streamed to OpenObserve automatically'
+    Value: 'RDS writes logs to CloudWatch only for the log types you export. In the RDS console, open each DB instance or cluster > Modify > Log exports, tick the logs you want (error, slow query, general, audit, postgresql...), and apply. New /aws/rds/ log groups are picked up within 15 minutes when LogGroupNames is blank.'

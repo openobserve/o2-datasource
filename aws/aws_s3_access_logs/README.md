@@ -158,7 +158,7 @@ aws cloudformation create-stack \
     ParameterKey=OpenObserveEndpoint,ParameterValue="https://api.openobserve.ai/api/your-org/default/_kinesis" \
     ParameterKey=OpenObserveAccessKey,ParameterValue="your-base64-encoded-key" \
     ParameterKey=StreamName,ParameterValue="s3-access-logs" \
-    ParameterKey=SourceBucketName,ParameterValue="my-bucket" \
+    ParameterKey=SourceBucketNames,ParameterValue="my-bucket" \
     ParameterKey=LogDestinationBucketName,ParameterValue="s3-access-logs-my-bucket-12345" \
     ParameterKey=BackupS3BucketName,ParameterValue="s3-backup-my-bucket-12345" \
     ParameterKey=LogPrefix,ParameterValue="s3-access-logs/" \

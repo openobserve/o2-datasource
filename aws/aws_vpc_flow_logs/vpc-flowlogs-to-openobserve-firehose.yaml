@@ -18,9 +18,10 @@ Parameters:
 
   VpcIds:
     Type: String
-    AllowedPattern: '^vpc-[0-9a-f]{8,17}(,vpc-[0-9a-f]{8,17}){0,49}$'
-    ConstraintDescription: 'Between 1 and 50 VPC IDs, comma separated, no spaces (format: vpc-xxxxxxxx)'
-    Description: 'VPC IDs to capture flow logs from. Up to 50, comma separated no spaces (e.g., vpc-abc123def456,vpc-abc123def457).'
+    Default: ''
+    AllowedPattern: '^$|^vpc-[0-9a-f]{8,17}(,vpc-[0-9a-f]{8,17}){0,49}$'
+    ConstraintDescription: 'Up to 50 VPC IDs, comma separated, no spaces (format: vpc-xxxxxxxx), or blank for every VPC'
+    Description: 'VPC IDs to capture flow logs from. Up to 50, comma separated no spaces (e.g., vpc-abc123def456,vpc-abc123def457). Leave blank to capture EVERY VPC in this region: a Lambda adds a flow log to each existing VPC now and to new VPCs within 15 minutes. Existing flow logs are left untouched.'
 
   TrafficType:
     Type: String
@@ -38,6 +39,8 @@ Parameters:
 
 Conditions:
   CreateBackupBucket: !Equals [!Ref BackupS3BucketName, '']
+  AllVpcs: !Equals [!Ref VpcIds, '']
+  HasVpc1: !Not [!Condition AllVpcs]
   # Pad VpcIds with 49 trailing commas, then split — !Select [i, ...]
   # returns "" for slots the user didn't fill. Slot 0 is always present
   # because AllowedPattern requires at least one entry.
@@ -165,7 +168,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-flowlog-transformer'
-      Runtime: python3.11
+      Runtime: python3.13
       Handler: index.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
       Timeout: 60
@@ -317,8 +320,9 @@ Resources:
         RoleARN: !GetAtt FirehoseDeliveryRole.Arn
 
   # VPC Flow Log resources — one per comma-separated entry in VpcIds.
-  # Slot 1 is always created; slots 2-50 are conditional.
+  # All 50 slots are conditional; a blank VpcIds hands every VPC to the discovery Lambda below.
   VPCFlowLog1:
+    Condition: HasVpc1
     Type: AWS::EC2::FlowLog
     DependsOn: [OpenObserveFirehose]
     Properties:
@@ -1017,10 +1021,169 @@ Resources:
       Tags:
         - {Key: Name, Value: !Sub '${AWS::StackName}-flowlog-50'}
 
+  # ============================================================
+  # Account-wide mode (VpcIds blank): discover every VPC in the region
+  # ============================================================
+  FlowLogDiscoveryRole:
+    Type: AWS::IAM::Role
+    Condition: AllVpcs
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ManageOwnFlowLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'ec2:DescribeVpcs'
+                  - 'ec2:DescribeFlowLogs'
+                  - 'ec2:CreateFlowLogs'
+                  - 'ec2:DeleteFlowLogs'
+                  - 'ec2:CreateTags'
+                Resource: '*'
+              # Flow logs to Firehose are delivered through CloudWatch Logs vended delivery.
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogDelivery'
+                  - 'logs:DeleteLogDelivery'
+                  - 'logs:GetLogDelivery'
+                  - 'logs:ListLogDeliveries'
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - 'firehose:TagDeliveryStream'
+                Resource: !GetAtt OpenObserveFirehose.Arn
+              - Effect: Allow
+                Action: 'iam:CreateServiceLinkedRole'
+                Resource: '*'
+                Condition:
+                  StringLike:
+                    'iam:AWSServiceName': 'delivery.logs.amazonaws.com'
+
+  FlowLogDiscoveryFunction:
+    Type: AWS::Lambda::Function
+    Condition: AllVpcs
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt FlowLogDiscoveryRole.Arn
+      Timeout: 300
+      MemorySize: 128
+      Environment:
+        Variables:
+          FIREHOSE_ARN: !GetAtt OpenObserveFirehose.Arn
+          TRAFFIC_TYPE: !Ref TrafficType
+          OWNER_TAG: !Ref 'AWS::StackName'
+          LOG_FORMAT: '${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status}'
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+          import cfnresponse
+
+          ec2 = boto3.client('ec2')
+          TAG_KEY = 'openobserve:owner'
+          OWNER = os.environ['OWNER_TAG']
+
+          def all_vpcs():
+              for page in ec2.get_paginator('describe_vpcs').paginate():
+                  for vpc in page['Vpcs']:
+                      yield vpc['VpcId']
+
+          def owned_flow_logs():
+              owned = {}
+              pages = ec2.get_paginator('describe_flow_logs').paginate(
+                  Filters=[{'Name': f'tag:{TAG_KEY}', 'Values': [OWNER]}])
+              for page in pages:
+                  for fl in page['FlowLogs']:
+                      owned[fl['ResourceId']] = fl['FlowLogId']
+              return owned
+
+          def reconcile():
+              owned = owned_flow_logs()
+              missing = [v for v in all_vpcs() if v not in owned]
+              for i in range(0, len(missing), 25):
+                  resp = ec2.create_flow_logs(
+                      ResourceIds=missing[i:i + 25],
+                      ResourceType='VPC',
+                      TrafficType=os.environ['TRAFFIC_TYPE'],
+                      LogDestinationType='kinesis-data-firehose',
+                      LogDestination=os.environ['FIREHOSE_ARN'],
+                      LogFormat=os.environ['LOG_FORMAT'],
+                      TagSpecifications=[{
+                          'ResourceType': 'vpc-flow-log',
+                          'Tags': [{'Key': TAG_KEY, 'Value': OWNER},
+                                   {'Key': 'Name', 'Value': f'{OWNER}-flowlog'}],
+                      }])
+                  for err in resp.get('Unsuccessful', []):
+                      print(f"Could not add flow log to {err.get('ResourceId')}: {err.get('Error')}")
+              print(f'VPCs already covered: {len(owned)}, newly added: {len(missing)}')
+
+          def remove_owned():
+              ids = list(owned_flow_logs().values())
+              for i in range(0, len(ids), 25):
+                  ec2.delete_flow_logs(FlowLogIds=ids[i:i + 25])
+              print(f'Removed {len(ids)} flow logs created by this stack')
+
+          def handler(event, context):
+              if 'RequestType' not in event:
+                  reconcile()
+                  return
+              try:
+                  if event['RequestType'] == 'Delete':
+                      remove_owned()
+                  else:
+                      reconcile()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, 'vpc-flow-log-discovery')
+              except Exception as exc:
+                  print(f'Discovery failed: {exc}')
+                  # A failed cleanup must not block stack deletion.
+                  status = cfnresponse.SUCCESS if event['RequestType'] == 'Delete' else cfnresponse.FAILED
+                  cfnresponse.send(event, context, status, {'Error': str(exc)}, 'vpc-flow-log-discovery')
+
+  # Runs discovery once at deploy time, and removes this stack's flow logs on delete.
+  FlowLogDiscoveryRun:
+    Type: Custom::VpcFlowLogDiscovery
+    Condition: AllVpcs
+    Properties:
+      ServiceToken: !GetAtt FlowLogDiscoveryFunction.Arn
+      TrafficType: !Ref TrafficType
+
+  # DependsOn the run so stack deletion stops the schedule before cleanup removes the flow logs.
+  FlowLogDiscoverySchedule:
+    Type: AWS::Events::Rule
+    Condition: AllVpcs
+    DependsOn: FlowLogDiscoveryRun
+    Properties:
+      Description: 'Adds an OpenObserve flow log to VPCs created after deployment'
+      ScheduleExpression: 'rate(15 minutes)'
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt FlowLogDiscoveryFunction.Arn
+          Id: VpcFlowLogDiscovery
+
+  FlowLogDiscoverySchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: AllVpcs
+    Properties:
+      FunctionName: !Ref FlowLogDiscoveryFunction
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt FlowLogDiscoverySchedule.Arn
+
 Outputs:
   VpcIds:
     Description: 'VPC IDs being monitored (comma separated)'
-    Value: !Ref VpcIds
+    Value: !If [AllVpcs, 'ALL VPCs in this region (auto-discovered every 15 minutes)', !Ref VpcIds]
 
   FirehoseDeliveryStreamName:
     Description: 'Firehose Delivery Stream Name'

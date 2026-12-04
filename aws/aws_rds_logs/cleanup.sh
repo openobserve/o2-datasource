@@ -16,7 +16,7 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 REGION="${AWS_REGION:-us-east-2}"  # Will be updated if stacks found in different region
 
 # Functions

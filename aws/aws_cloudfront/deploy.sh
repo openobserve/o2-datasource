@@ -16,12 +16,16 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
 STREAM_NAME="cloudfront-logs"
 CLOUDFRONT_DISTRIBUTION_ID=""  # Will prompt if not set
 LOG_PREFIX="cloudfront-logs/"
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 
 # Global variables
 DEPLOYMENT_TYPE=""
@@ -306,8 +310,7 @@ create_realtime_stack() {
             ParameterKey=OpenObserveEndpoint,ParameterValue="$OPENOBSERVE_ENDPOINT" \
             ParameterKey=OpenObserveAccessKey,ParameterValue="$OPENOBSERVE_ACCESS_KEY" \
             ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
-            ParameterKey=CloudFrontDistributionId,ParameterValue="$CLOUDFRONT_DISTRIBUTION_ID" \
-            ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
+            ParameterKey=CloudFrontDistributionIds,ParameterValue="$CLOUDFRONT_DISTRIBUTION_ID" \
             ParameterKey=ShardCount,ParameterValue="$SHARD_COUNT" \
         --capabilities CAPABILITY_IAM
 
@@ -380,6 +383,11 @@ get_outputs() {
         --stack-name "$STACK_NAME" \
         --query 'Stacks[0].Outputs' \
         --output table
+
+    BACKUP_BUCKET=$(aws cloudformation describe-stacks \
+        --stack-name "$STACK_NAME" \
+        --query "Stacks[0].Outputs[?OutputKey=='BackupS3BucketName'].OutputValue" \
+        --output text)
 }
 
 # Attach real-time log config to CloudFront distribution

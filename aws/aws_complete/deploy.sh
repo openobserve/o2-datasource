@@ -186,7 +186,7 @@ collect_service_specific_params() {
         print_header "API Gateway Parameters"
         read -p "  API Gateway ID: " APIGW_ID
         read -p "  Stage name (e.g., prod): " APIGW_STAGE
-        read -p "  Backup S3 bucket name (globally unique): " APIGW_BACKUP_BUCKET
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " APIGW_BACKUP_BUCKET
         APIGW_STREAM="${APIGW_STREAM:-apigateway-logs-stream}"
     fi
 
@@ -194,7 +194,7 @@ collect_service_specific_params() {
     if [ "$ENABLE_CF" = "true" ]; then
         print_header "CloudFront Parameters"
         read -p "  CloudFront Distribution IDs — up to 10, comma-separated: " CF_DIST_ID
-        read -p "  Backup S3 bucket name (globally unique): " CF_BACKUP_BUCKET
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " CF_BACKUP_BUCKET
         CF_STREAM="${CF_STREAM:-cloudfront_access_logs}"
     fi
 
@@ -222,26 +222,26 @@ collect_service_specific_params() {
     if [ "$ENABLE_DYNAMO" = "true" ]; then
         print_header "DynamoDB Parameters"
         read -p "  DynamoDB table names — up to 50, comma-separated: " DYNAMO_TABLE
-        read -p "  Backup S3 bucket name (globally unique): " DYNAMO_BACKUP_BUCKET
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " DYNAMO_BACKUP_BUCKET
         DYNAMO_STREAM="${DYNAMO_STREAM:-dynamodb-streams}"
     fi
 
     # EC2
     if [ "$ENABLE_EC2" = "true" ]; then
         print_header "EC2 Parameters"
-        read -p "  Target EC2 tag key [monitoring]: " EC2_TAG_KEY
-        EC2_TAG_KEY="${EC2_TAG_KEY:-monitoring}"
-        read -p "  Target EC2 tag value [enabled]: " EC2_TAG_VAL
-        EC2_TAG_VAL="${EC2_TAG_VAL:-enabled}"
+        read -p "  Target EC2 tag key (BLANK = every SSM-managed instance, e.g., monitoring): " EC2_TAG_KEY
+        if [ -n "$EC2_TAG_KEY" ]; then
+            read -p "  Target EC2 tag value (e.g., enabled): " EC2_TAG_VAL
+        fi
         EC2_LOG_PREFIX="${EC2_LOG_PREFIX:-/aws/ec2/instances}"
     fi
 
     # EventBridge
     if [ "$ENABLE_EB" = "true" ]; then
         print_header "EventBridge Parameters"
-        read -p "  Rule name (e.g., my-ec2-state-changes): " EB_RULE_NAME
-        read -p "  Event pattern JSON (e.g., {\"source\":[\"aws.ec2\"]}): " EB_PATTERN
-        read -p "  Backup S3 bucket name (globally unique): " EB_BACKUP_BUCKET
+        read -p "  Rule name (BLANK = generated): " EB_RULE_NAME
+        read -p "  Event pattern JSON (BLANK = all events on the default bus, e.g., {\"source\":[\"aws.ec2\"]}): " EB_PATTERN
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " EB_BACKUP_BUCKET
         EB_STREAM="${EB_STREAM:-eventbridge-events}"
     fi
 
@@ -255,8 +255,8 @@ collect_service_specific_params() {
     # RDS
     if [ "$ENABLE_RDS" = "true" ]; then
         print_header "RDS Parameters"
-        read -p "  CloudWatch Log Groups — up to 50, comma-separated (e.g., /aws/rds/instance/db-a/error,/aws/rds/instance/db-a/slowquery): " RDS_LOG_GROUP
-        read -p "  Backup S3 bucket name (globally unique): " RDS_BACKUP_BUCKET
+        read -p "  CloudWatch Log Groups — up to 50, comma-separated (BLANK = every /aws/rds/ log group, including new ones): " RDS_LOG_GROUP
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " RDS_BACKUP_BUCKET
         read -p "  RDS instance identifier (optional): " RDS_INSTANCE_ID
         RDS_STREAM="${RDS_STREAM:-rds-logs}"
     fi
@@ -264,8 +264,8 @@ collect_service_specific_params() {
     # Route53
     if [ "$ENABLE_R53" = "true" ]; then
         print_header "Route53 Parameters"
-        read -p "  Hosted Zone IDs — up to 50, comma-separated (each starts with Z): " R53_HZ_ID
-        read -p "  Backup S3 bucket name (globally unique): " R53_BACKUP_BUCKET
+        read -p "  Hosted Zone IDs — up to 50, comma-separated (BLANK = every public hosted zone; us-east-1 only): " R53_HZ_ID
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " R53_BACKUP_BUCKET
         R53_STREAM="${R53_STREAM:-route53-query-logs}"
     fi
 
@@ -274,15 +274,15 @@ collect_service_specific_params() {
         print_header "S3 Access Logs Parameters"
         read -p "  Source bucket names — up to 50, comma-separated: " S3_SOURCE_BUCKET
         read -p "  Log destination bucket name (globally unique, for access log files): " S3_LOG_DEST_BUCKET
-        read -p "  Backup S3 bucket name (globally unique, for Firehose failures): " S3_BACKUP_BUCKET
+        read -p "  Backup S3 bucket name for Firehose failures (BLANK = template creates a fresh one, or provide an existing one to reuse): " S3_BACKUP_BUCKET
         S3_STREAM="${S3_STREAM:-s3-access-logs-stream}"
     fi
 
     # VPC Flow Logs
     if [ "$ENABLE_VPC" = "true" ]; then
         print_header "VPC Flow Logs Parameters"
-        read -p "  VPC IDs — up to 50, comma-separated (e.g., vpc-abc123def456,vpc-abc123def457): " VPC_ID
-        read -p "  Backup S3 bucket name (globally unique): " VPC_BACKUP_BUCKET
+        read -p "  VPC IDs — up to 50, comma-separated (BLANK = every VPC in the region): " VPC_ID
+        read -p "  Backup S3 bucket name (BLANK = template creates a fresh one, or provide an existing one to reuse): " VPC_BACKUP_BUCKET
         VPC_STREAM="${VPC_STREAM:-vpc-flow-logs-stream}"
         VPC_TRAFFIC_TYPE="${VPC_TRAFFIC_TYPE:-ALL}"
     fi
@@ -290,15 +290,14 @@ collect_service_specific_params() {
     # ALB
     if [ "$ENABLE_ALB" = "true" ]; then
         print_header "ALB Parameters"
-        read -p "  S3 bucket name for ALB logs: " ALB_BUCKET
-        read -p "  AWS Account ID: " ALB_ACCOUNT_ID
-        read -p "  ELB Account ID for your region (see AWS docs): " ALB_ELB_ACCOUNT_ID
+        read -p "  NEW S3 bucket name for ALB logs (BLANK = generated): " ALB_BUCKET
+        read -p "  AWS Account ID that owns the load balancers (BLANK = this account): " ALB_ACCOUNT_ID
+        read -p "  ELB Account ID for your region (BLANK = looked up automatically): " ALB_ELB_ACCOUNT_ID
         read -p "  Access logs prefix [access-logs]: " ALB_ACCESS_PREFIX
         ALB_ACCESS_PREFIX="${ALB_ACCESS_PREFIX:-access-logs}"
         read -p "  Connection logs prefix [connection-logs]: " ALB_CONN_PREFIX
         ALB_CONN_PREFIX="${ALB_CONN_PREFIX:-connection-logs}"
-        read -p "  OpenObserve username: " ALB_USER
-        read -p "  OpenObserve password: " ALB_PASS
+        print_info "  The ALB Lambda reuses the OpenObserve access key entered above."
     fi
 
     # CloudTrail
