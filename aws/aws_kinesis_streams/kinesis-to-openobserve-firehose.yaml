@@ -74,7 +74,7 @@ Resources:
     Condition: TransformationEnabled
     Properties:
       FunctionName: !Sub '${AWS::StackName}-transformer'
-      Runtime: python3.11
+      Runtime: python3.13
       Handler: index.lambda_handler
       Role: !GetAtt TransformationLambdaRole.Arn
       Timeout: 60

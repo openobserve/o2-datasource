@@ -284,7 +284,7 @@ aws cloudformation create-stack \
     ParameterKey=OpenObserveEndpoint,ParameterValue="https://api.openobserve.ai/..." \
     ParameterKey=OpenObserveAccessKey,ParameterValue="BASE64_KEY" \
     ParameterKey=StreamName,ParameterValue="rds-logs" \
-    ParameterKey=LogGroupName,ParameterValue="/aws/rds/instance/my-db/error" \
+    ParameterKey=LogGroupNames,ParameterValue="/aws/rds/instance/my-db/error" \
     ParameterKey=RDSInstanceIdentifier,ParameterValue="my-database" \
     ParameterKey=BackupS3BucketName,ParameterValue="rds-backup-12345" \
     ParameterKey=ShardCount,ParameterValue="1" \

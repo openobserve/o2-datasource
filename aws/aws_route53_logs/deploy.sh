@@ -15,12 +15,16 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
 STREAM_NAME="route53-query-logs"
 HOSTED_ZONE_ID=""  # Will prompt if not set
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 AWS_REGION="us-east-1"  # Route53 is a global service, must use us-east-1
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 
 # Global variables
 STACK_NAME=""  # Will be set based on hosted zone ID
@@ -343,7 +347,7 @@ create_stack() {
             ParameterKey=OpenObserveEndpoint,ParameterValue="$OPENOBSERVE_ENDPOINT" \
             ParameterKey=OpenObserveAccessKey,ParameterValue="$OPENOBSERVE_ACCESS_KEY" \
             ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
-            ParameterKey=HostedZoneId,ParameterValue="$HOSTED_ZONE_ID" \
+            ParameterKey=HostedZoneIds,ParameterValue="$HOSTED_ZONE_ID" \
             ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
             ParameterKey=ShardCount,ParameterValue="$SHARD_COUNT" \
         --capabilities CAPABILITY_IAM

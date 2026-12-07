@@ -63,7 +63,7 @@ The deployment script can automatically enable access logging for you.
 ### 2. Deploy the Stack
 
 ```bash
-cd /Users/mdmosaraf/Documents/cloudformation/aws_api_gateway_logs
+cd aws/aws_api_gateway_logs
 chmod +x deploy.sh
 ./deploy.sh
 ```

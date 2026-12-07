@@ -15,13 +15,17 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration (Edit these values or script will prompt)
-OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-https://api.openobserve.ai/aws/350aLCLtputyyPTVWccwodDZfsh/default/_kinesis_firehose}"
-OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-bW9zcmFmQG9wZW5vYnNlcnZlLmFpOmZIUFU2UThwM2VIZjVkM2M=}"
+OPENOBSERVE_ENDPOINT="${OPENOBSERVE_ENDPOINT:-}"
+OPENOBSERVE_ACCESS_KEY="${OPENOBSERVE_ACCESS_KEY:-}"
 STREAM_NAME="eventbridge-events"
 RULE_NAME=""  # Will prompt if not set
 EVENT_PATTERN=""  # Will prompt if not set
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 AWS_REGION="${AWS_REGION:-us-east-2}"
+if [ -z "$OPENOBSERVE_ENDPOINT" ] || [ -z "$OPENOBSERVE_ACCESS_KEY" ]; then
+    echo "Set OPENOBSERVE_ENDPOINT and OPENOBSERVE_ACCESS_KEY (base64 of user:passcode) before running this script." >&2
+    exit 1
+fi
 
 # Global variables
 STACK_NAME=""  # Will be set based on rule name
@@ -244,16 +248,6 @@ get_rule_name() {
     print_info "Stack Name: $STACK_NAME"
 }
 
-# Generate unique S3 bucket name
-generate_bucket_name() {
-    print_header "Generating S3 Bucket Name"
-
-    TIMESTAMP=$(date +%s)
-    BACKUP_BUCKET="eventbridge-backup-${ACCOUNT_ID}-${TIMESTAMP}"
-
-    print_success "Generated unique bucket name"
-    print_info "Backup Bucket: $BACKUP_BUCKET"
-}
 
 # Validate CloudFormation template
 validate_template() {
@@ -331,7 +325,6 @@ create_stack() {
             ParameterKey=StreamName,ParameterValue="$STREAM_NAME" \
             ParameterKey=RuleName,ParameterValue="$RULE_NAME" \
             ParameterKey=EventPattern,ParameterValue="$EVENT_PATTERN" \
-            ParameterKey=BackupS3BucketName,ParameterValue="$BACKUP_BUCKET" \
         --capabilities CAPABILITY_IAM
 
     print_success "Stack creation initiated"
@@ -384,6 +377,13 @@ get_outputs() {
         --stack-name "$STACK_NAME" \
         --query 'Stacks[0].Outputs' \
         --output table
+
+    BACKUP_BUCKET=$(aws cloudformation describe-stacks \
+        --profile "$AWS_PROFILE" \
+        --region "$AWS_REGION" \
+        --stack-name "$STACK_NAME" \
+        --query "Stacks[0].Outputs[?OutputKey=='BackupS3BucketName'].OutputValue" \
+        --output text)
 }
 
 # Print next steps
@@ -467,7 +467,6 @@ main() {
     get_event_pattern
     get_rule_name
     validate_template
-    generate_bucket_name
     check_existing_stack
     create_stack
     monitor_stack

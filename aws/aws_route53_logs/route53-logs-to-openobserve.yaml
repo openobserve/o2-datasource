@@ -18,9 +18,10 @@ Parameters:
 
   HostedZoneIds:
     Type: String
-    AllowedPattern: '^Z[A-Z0-9]+(,Z[A-Z0-9]+){0,49}$'
-    ConstraintDescription: 'Between 1 and 50 Hosted Zone IDs (each starts with Z), comma separated, no spaces'
-    Description: 'Route53 Hosted Zone IDs to capture query logs from. Up to 50, comma separated no spaces (e.g., Z1D633PJN98FT9,Z2C633PJN98FTA). NOTE: Route53 query logging requires this stack to be deployed in us-east-1.'
+    Default: ''
+    AllowedPattern: '^$|^Z[A-Z0-9]+(,Z[A-Z0-9]+){0,49}$'
+    ConstraintDescription: 'Up to 50 Hosted Zone IDs (each starts with Z), comma separated, no spaces, or blank for every public zone'
+    Description: 'Route53 Hosted Zone IDs to capture query logs from. Up to 50, comma separated no spaces (e.g., Z1D633PJN98FT9,Z2C633PJN98FTA). Leave blank to capture EVERY public hosted zone in the account, including zones created later (checked every 15 minutes). Query logging is switched on for you; zones that already have query logging are skipped (AWS allows one per zone). Private zones are not covered (they use Resolver query logging). Must be deployed in us-east-1.'
 
   ShardCount:
     Type: Number
@@ -38,6 +39,14 @@ Conditions:
   # If BackupS3BucketName is blank, create a fresh bucket (unique auto-generated
   # name); otherwise reference the user-provided existing bucket by ARN.
   CreateBackupBucket: !Equals [!Ref BackupS3BucketName, '']
+  AllZones: !Equals [!Ref HostedZoneIds, '']
+
+Rules:
+  # Route53 only writes query logs to a log group in us-east-1.
+  RequireUsEast1:
+    Assertions:
+      - Assert: !Equals [!Ref 'AWS::Region', 'us-east-1']
+        AssertDescription: 'Route53 query logging only works when this stack is deployed in us-east-1'
 
 Resources:
   # S3 Bucket for Failed Records
@@ -130,7 +139,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-route53-transformer'
-      Runtime: python3.11
+      Runtime: python3.13
       Handler: index.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
       Timeout: 60
@@ -378,10 +387,161 @@ Resources:
       DestinationArn: !GetAtt Route53LogStream.Arn
       RoleArn: !GetAtt CloudWatchLogsRole.Arn
 
+  # ============================================================
+  # Switch on query logging for the selected (or all public) hosted zones
+  # ============================================================
+  QueryLoggingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ManageQueryLogging
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'route53:ListHostedZones'
+                  - 'route53:GetHostedZone'
+                  - 'route53:ListQueryLoggingConfigs'
+                  - 'route53:CreateQueryLoggingConfig'
+                  - 'route53:DeleteQueryLoggingConfig'
+                Resource: '*'
+              # Route53 validates the log group resource policy using the caller's permissions.
+              - Effect: Allow
+                Action:
+                  - 'logs:DescribeLogGroups'
+                  - 'logs:DescribeResourcePolicies'
+                  - 'logs:CreateLogDelivery'
+                  - 'logs:GetLogDelivery'
+                  - 'logs:UpdateLogDelivery'
+                  - 'logs:DeleteLogDelivery'
+                  - 'logs:ListLogDeliveries'
+                Resource: '*'
+
+  QueryLoggingFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt QueryLoggingRole.Arn
+      Timeout: 300
+      MemorySize: 128
+      Environment:
+        Variables:
+          LOG_GROUP_ARN: !GetAtt Route53LogGroup.Arn
+          ZONE_IDS: !Ref HostedZoneIds
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+          import cfnresponse
+
+          r53 = boto3.client('route53')
+          # Route53 wants the log group ARN without the trailing ':*' CloudFormation returns.
+          LOG_GROUP_ARN = os.environ['LOG_GROUP_ARN'].removesuffix(':*')
+
+          def target_zones():
+              listed = [z for z in os.environ.get('ZONE_IDS', '').split(',') if z]
+              if listed:
+                  return listed
+              zones = []
+              for page in r53.get_paginator('list_hosted_zones').paginate():
+                  for zone in page['HostedZones']:
+                      if not zone.get('Config', {}).get('PrivateZone'):
+                          zones.append(zone['Id'].split('/')[-1])
+              return zones
+
+          def existing_configs():
+              configs = []
+              for page in r53.get_paginator('list_query_logging_configs').paginate():
+                  configs.extend(page['QueryLoggingConfigs'])
+              return configs
+
+          def reconcile():
+              configured = {c['HostedZoneId'] for c in existing_configs()}
+              added = 0
+              for zone_id in target_zones():
+                  if zone_id in configured:
+                      continue
+                  try:
+                      r53.create_query_logging_config(
+                          HostedZoneId=zone_id, CloudWatchLogsLogGroupArn=LOG_GROUP_ARN)
+                      added += 1
+                  except r53.exceptions.QueryLoggingConfigAlreadyExists:
+                      pass
+                  except Exception as exc:
+                      print(f'Could not enable query logging on {zone_id}: {exc}')
+              print(f'Zones already logging: {len(configured)}, newly enabled: {added}')
+
+          def remove_owned():
+              owned = [c for c in existing_configs()
+                       if c['CloudWatchLogsLogGroupArn'].removesuffix(':*') == LOG_GROUP_ARN]
+              for config in owned:
+                  r53.delete_query_logging_config(Id=config['Id'])
+              print(f'Removed {len(owned)} query logging configs created by this stack')
+
+          def handler(event, context):
+              if 'RequestType' not in event:
+                  reconcile()
+                  return
+              try:
+                  if event['RequestType'] == 'Delete':
+                      remove_owned()
+                  else:
+                      reconcile()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, 'route53-query-logging')
+              except Exception as exc:
+                  print(f'Query logging setup failed: {exc}')
+                  # A failed cleanup must not block stack deletion.
+                  status = cfnresponse.SUCCESS if event['RequestType'] == 'Delete' else cfnresponse.FAILED
+                  cfnresponse.send(event, context, status, {'Error': str(exc)}, 'route53-query-logging')
+
+  # Enables query logging at deploy time, and removes it on delete. Waits for the
+  # subscription filter so the first queries already flow to OpenObserve.
+  QueryLoggingRun:
+    Type: Custom::Route53QueryLogging
+    DependsOn:
+      - Route53LogGroupPolicy
+      - LogsSubscriptionFilter
+    Properties:
+      ServiceToken: !GetAtt QueryLoggingFunction.Arn
+      HostedZoneIds: !Ref HostedZoneIds
+
+  # DependsOn the run so stack deletion stops the schedule before cleanup runs.
+  QueryLoggingSchedule:
+    Type: AWS::Events::Rule
+    Condition: AllZones
+    DependsOn: QueryLoggingRun
+    Properties:
+      Description: 'Enables OpenObserve query logging on Route53 hosted zones created after deployment'
+      ScheduleExpression: 'rate(15 minutes)'
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt QueryLoggingFunction.Arn
+          Id: Route53QueryLoggingDiscovery
+
+  QueryLoggingSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: AllZones
+    Properties:
+      FunctionName: !Ref QueryLoggingFunction
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt QueryLoggingSchedule.Arn
+
 Outputs:
   HostedZoneIds:
     Description: 'Route53 Hosted Zone IDs monitored (comma separated)'
-    Value: !Ref HostedZoneIds
+    Value: !If [AllZones, 'ALL public hosted zones (auto-discovered every 15 minutes)', !Ref HostedZoneIds]
 
   LogGroupName:
     Description: 'CloudWatch Log Group Name for Route53'
@@ -409,6 +569,4 @@ Outputs:
 
   NextSteps:
     Description: 'Next Steps'
-    Value: !Sub |
-      CloudWatch Logs pipeline is ready. For EACH hosted zone in HostedZoneIds, enable Route53 query logging with:
-      aws route53 create-query-logging-config --hosted-zone-id <ZONE_ID> --cloudwatch-logs-log-group-arn ${Route53LogGroup.Arn}
+    Value: 'Query logging is switched on for the selected hosted zones (or every public zone when HostedZoneIds is blank). Zones that already had query logging pointing elsewhere were skipped; check the QueryLoggingFunction logs for the list.'

@@ -16,7 +16,7 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Configuration
-AWS_PROFILE="${AWS_PROFILE:-mdmosaraf_o2_dev}"
+AWS_PROFILE="${AWS_PROFILE:-default}"
 CLOUDFRONT_DISTRIBUTION_ID="E3AA0CQ1QW0NYO"
 REGION="us-east-2"  # Default region
 

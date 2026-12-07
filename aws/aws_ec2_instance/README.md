@@ -321,7 +321,7 @@ If you installed CloudWatch Agent, deploy the streaming pipeline to send logs to
 ### Using aws_cloudwatch_logs Templates
 
 ```bash
-cd /Users/mdmosaraf/Documents/cloudformation/aws_cloudwatch_logs
+cd aws/aws_cloudwatch_logs
 ./deploy.sh
 ```
 
