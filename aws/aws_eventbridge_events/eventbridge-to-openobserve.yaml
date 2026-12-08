@@ -158,10 +158,8 @@ Resources:
         - Arn: !GetAtt OpenObserveFirehose.Arn
           Id: OpenObserveFirehoseTarget
           RoleArn: !GetAtt EventBridgeToFirehoseRole.Arn
-          HttpParameters:
-            HeaderParameters:
-              X-Event-Source: 'aws-eventbridge'
-              X-Rule-Name: !If [HasRuleName, !Ref RuleName, 'openobserve-all-events']
+          # No HttpParameters here: EventBridge accepts them only for API Gateway
+          # and API destination targets, and rejects them on a Firehose target.
 
 Outputs:
   EventBridgeRuleName:

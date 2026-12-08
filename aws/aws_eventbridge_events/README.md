@@ -805,16 +805,22 @@ export STREAM_NAME="eventbridge-lambda"
 ./deploy.sh  # Lambda events
 ```
 
-### Add Custom Headers
+### Add Custom Attributes
 
-Edit the template to add headers:
+The rule's target is a Firehose stream, so EventBridge `HttpParameters` cannot be
+used (EventBridge accepts them only for API Gateway and API destination targets,
+and the stack fails to create if they are set). To send extra key/value pairs
+with every request to OpenObserve, add them to the Firehose `CommonAttributes`
+in the template instead:
 
 ```yaml
-HttpParameters:
-  HeaderParameters:
-    X-Event-Source: 'aws-eventbridge'
-    X-Rule-Name: !Ref RuleName
-    X-Custom-Header: 'your-value'
+RequestConfiguration:
+  ContentEncoding: GZIP
+  CommonAttributes:
+    - AttributeName: stream-name
+      AttributeValue: !Ref StreamName
+    - AttributeName: custom-attribute
+      AttributeValue: 'your-value'
 ```
 
 ### Update Existing Stack
@@ -835,7 +841,7 @@ aws cloudformation update-stack \
 
 ### Query Events in OpenObserve
 
-Filter by rule name or event source:
+Filter by event source or detail type:
 
 ```sql
 -- All EC2 events
@@ -847,9 +853,9 @@ SELECT * FROM "eventbridge-events"
 WHERE source = 'aws.lambda'
 AND detail.status = 'Failed'
 
--- Events from specific rule
+-- EC2 instance state changes
 SELECT * FROM "eventbridge-events"
-WHERE "X-Rule-Name" = 'ec2-state-changes'
+WHERE detail_type = 'EC2 Instance State-change Notification'
 
 -- Count events by source
 SELECT source, COUNT(*) as count
