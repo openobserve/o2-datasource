@@ -8,7 +8,11 @@
 # Usage:
 #   curl -sSLo o2-db-install.sh https://raw.githubusercontent.com/openobserve/o2-datasource/main/databases/install.sh \
 #     && sudo bash o2-db-install.sh --db=postgres --host=localhost --port=5432 --db-user=myuser \
-#        --o2-url=https://example.com --org-id=default --access-key=<base64> [--dbm]
+#        --o2-url=https://example.com --org-id=default --access-key=<base64> [--dbm] [--sslmode=disable]
+#
+# Postgres connections use sslmode=require unless --sslmode says otherwise; a
+# server without SSL needs --sslmode=disable or every receiver but activity and
+# top queries fails with "SSL is not enabled on the server".
 #
 # The database password is NEVER a flag. It comes from O2_DB_PASSWORD, from
 # --password-file, or from a hidden prompt on the terminal (/dev/tty, so the
@@ -63,6 +67,8 @@ LOG_PATH=""
 INSTANCE_NAME=""
 PASSWORD_FILE=""
 MONGO_TLS=false
+PG_SSLMODE="require"
+PG_SSLMODE_SET=false
 NO_SERVICE=false
 DRY_RUN=false
 SKIP_CHECKSUM=false
@@ -201,6 +207,10 @@ Database Connection:
                              mysql for mysql/mariadb, master for sqlserver DBM)
     --password-file=PATH     Read the database password from the first line of PATH
     --tls                    mongodb: connect with verified TLS (default: no TLS)
+    --sslmode=MODE           postgres: disable | require | verify-full (default: require).
+                             Use disable for a server without SSL (the postgres image and
+                             most self-hosted defaults): with require, every receiver but
+                             activity and top queries fails with "SSL is not enabled"
 
 Database Monitoring:
     --dbm                    Also install the Database Monitoring config
@@ -335,6 +345,10 @@ for arg in "$@"; do
         --tls)
             MONGO_TLS=true
             ;;
+        --sslmode=*)
+            PG_SSLMODE="${arg#*=}"
+            PG_SSLMODE_SET=true
+            ;;
         --no-service)
             NO_SERVICE=true
             ;;
@@ -444,6 +458,18 @@ fi
 if [ "$MONGO_TLS" = true ] && [ "$DB" != "mongodb" ]; then
     print_warning "--tls only applies to mongodb; ignoring it for $DB"
 fi
+
+if [ "$PG_SSLMODE_SET" = true ] && [ "$DB" != "postgres" ]; then
+    print_warning "--sslmode only applies to postgres; ignoring it for $DB"
+fi
+
+case "$PG_SSLMODE" in
+    disable|require|verify-full) ;;
+    *)
+        print_error "Invalid --sslmode=$PG_SSLMODE. Use disable, require or verify-full."
+        exit 1
+        ;;
+esac
 
 if [ "$DB" = "redis" ] && [ "$DB_USER_SET" = true ]; then
     print_warning "The redis receiver authenticates with a password only; ignoring --db-user"
@@ -685,7 +711,8 @@ fi
 login_check() {
     case "$DB" in
         postgres)
-            PGPASSWORD="$DB_PASSWORD" PGCONNECT_TIMEOUT=5 \
+            # Same sslmode as the rendered configs, so an SSL mismatch shows up here and not only in the service log
+            PGPASSWORD="$DB_PASSWORD" PGCONNECT_TIMEOUT=5 PGSSLMODE="$PG_SSLMODE" \
                 psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -w -tAc "SELECT 1"
             ;;
         mysql|mariadb)
@@ -731,6 +758,14 @@ elif [ "$DB_REACHABLE" = true ] && command -v "$DB_CLIENT" &>/dev/null; then
     else
         print_warning "Login check with $DB_CLIENT failed; the collector will likely fail the same way:"
         printf '%s\n' "$login_output" | tail -n 3 | sed 's/^/    /'
+        case "$login_output" in
+            *"SSL is not enabled"*|*"server does not support SSL"*)
+                print_warning "The server has no SSL: re-run with --sslmode=disable, or every scrape except activity and top queries fails this way."
+                ;;
+            *"no encryption"*)
+                print_warning "The server requires SSL for this login: re-run with --sslmode=require."
+                ;;
+        esac
         print_info "Run the prepare SQL from databases/README.md for $DB, then re-run this installer."
     fi
 else
@@ -780,6 +815,7 @@ print_info "  Database:          $DB at $DB_HOST:$DB_PORT"
 [ -n "$DB_NAME" ] && print_info "  Database name:     $DB_NAME"
 print_info "  Password:          $([ -n "$DB_PASSWORD" ] && echo "******** (hidden)" || echo "(none)") from $PASSWORD_SOURCE"
 print_info "  Database Monitor:  $ENABLE_DBM"
+[ "$DB" = "postgres" ] && print_info "  SSL mode:          $PG_SSLMODE"
 [ "$ENABLE_DBM" = true ] && [ -n "$LOG_PATH" ] && print_info "  Deadlock log:      $LOG_PATH"
 print_info "  Endpoint:          $ENDPOINT"
 print_info "  Organization ID:   $ORG_ID"
@@ -2250,6 +2286,16 @@ render_config() {
     printf '%s\n' "$text"
 }
 
+# The postgresql receiver's tls block for --sslmode; the card's own DBM template carries the
+# "disable" shape, so require/verify-full are the installer's additions.
+pg_tls_block() {
+    case "$PG_SSLMODE" in
+        disable) printf '    tls:\n      insecure: true' ;;
+        require) printf '    tls:\n      insecure: false\n      insecure_skip_verify: true' ;;
+        verify-full) printf '    tls:\n      insecure: false' ;;
+    esac
+}
+
 # Metrics config, with the card's hardcoded identities replaced
 render_metrics_config() {
     local text
@@ -2259,6 +2305,8 @@ render_metrics_config() {
         postgres)
             text=$(replace_line "$text" "    username: myuser" "    username: $DB_USER")
             text=$(replace_line "$text" "      - postgres" "      - $DB_NAME")
+            # The card's metrics config has no tls block, which the receiver reads as "TLS required"
+            text=$(replace_line "$text" "    transport: tcp" "    transport: tcp"$'\n'"$(pg_tls_block)")
             ;;
         mysql|mariadb)
             text=$(replace_line "$text" "    username: otel" "    username: $DB_USER")
@@ -2281,7 +2329,13 @@ render_metrics_config() {
 }
 
 render_dbm_config() {
-    render_config "$("tpl_dbm_$DB")"
+    local text
+    text=$("tpl_dbm_$DB")
+    if [ "$DB" = "postgres" ]; then
+        text=$(replace_all "$text" "sslmode=require" "sslmode=$PG_SSLMODE")
+        text=$(replace_line "$text" "    tls:"$'\n'"      insecure: true" "$(pg_tls_block)")
+    fi
+    render_config "$text"
 }
 
 # Per-instance collector self-telemetry. By default every otelcol-contrib serves

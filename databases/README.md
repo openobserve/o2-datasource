@@ -87,6 +87,7 @@ collector. It then prints that foreground command instead of installing a servic
 | `--name=` | `<db>-<host>-<port>` | Instance name, lowercased; anything outside `[a-z0-9-]` becomes `-` |
 | `--password-file=` | | Password is read from the first line of this file |
 | `--tls` | off | mongodb only: connect with verified TLS (the card's default is a plaintext connection) |
+| `--sslmode=` | `require` | postgres only: `disable`, `require` or `verify-full`, applied to every Postgres receiver. A server without SSL (the `postgres` image, most self-hosted defaults) needs `disable`; with `require` the metrics, blocking and table/index receivers fail every scrape with `SSL is not enabled on the server` while activity and top queries still flow. The login pre-flight uses the same mode and says which value to pass |
 | `--no-service` | off | Do not install a service; print the foreground command |
 | `--skip-checksum` | off | Install even if the release checksum cannot be fetched (not recommended) |
 | `--dry-run` | off | Render and validate (with an installed `otelcol-contrib`, if present); install nothing |
@@ -130,6 +131,10 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
 `pg_monitor` lets the collector read other sessions' query text. It does not include SELECT on your tables, so
 on a locked-down instance the EXPLAIN-based estimated plans can come back empty.
+
+The installer connects with `sslmode=require` by default. If the server has no SSL (`SHOW ssl;` says `off`),
+pass `--sslmode=disable`; the login pre-flight reports `server does not support SSL` and names the flag when
+the mode is wrong. Use `--sslmode=verify-full` when the server certificate is signed by a CA the host trusts.
 
 Then add these to `postgresql.conf` and **restart** Postgres. `log_line_prefix`, `logging_collector` and
 `shared_preload_libraries` cannot be reloaded.
