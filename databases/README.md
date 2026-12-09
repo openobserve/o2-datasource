@@ -83,7 +83,7 @@ collector. It then prints that foreground command instead of installing a servic
 | `--org-id=` | required | OpenObserve organization |
 | `--access-key=` | required | `echo -n 'email:passcode' \| base64`. You can also use `--access-key-file=PATH` (first line) or the `O2_ACCESS_KEY` env var; `--access-key` wins if more than one is given |
 | `--dbm` | off | Also install the Database Monitoring config (postgres, mysql, mariadb, sqlserver) |
-| `--log-path=` | `/var/log/postgresql/postgresql*.log` (postgres), `/var/log/mysql/error.log` (mysql, mariadb) | Server log the DBM deadlock recipe tails. On RHEL/CentOS/Fedora, MariaDB logs to `/var/log/mariadb/mariadb.log` |
+| `--log-path=` | `/var/log/postgresql/postgresql*.log` (postgres), `/var/log/mysql/error.log` (mysql, mariadb) | Server log the DBM deadlock recipe tails. On RHEL/CentOS/Fedora, MariaDB logs to `/var/log/mariadb/mariadb.log`. `--log-path=none` tails no log: use it for a managed server (RDS, Aurora, Cloud SQL, Azure) whose log is not on the collector host, so the default path cannot report another server's deadlocks. Log-based deadlock capture is then off (postgres, mysql, mariadb); every other DBM recipe still runs, and SQL Server, which reads deadlocks from `system_health`, is unaffected |
 | `--name=` | `<db>-<host>-<port>` | Instance name, lowercased; anything outside `[a-z0-9-]` becomes `-` |
 | `--password-file=` | | Password is read from the first line of this file |
 | `--tls` | off | mongodb only: connect with verified TLS (the card's default is a plaintext connection) |

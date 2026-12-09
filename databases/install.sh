@@ -67,6 +67,7 @@ ACCESS_KEY=""
 ACCESS_KEY_FILE=""
 ENABLE_DBM=false
 LOG_PATH=""
+LOG_TAIL=true
 INSTANCE_NAME=""
 PASSWORD_FILE=""
 MONGO_TLS=false
@@ -227,6 +228,9 @@ Database Monitoring:
     --log-path=GLOB          Server log the deadlock recipe tails
                              (default: /var/log/postgresql/postgresql*.log for postgres,
                              /var/log/mysql/error.log for mysql/mariadb)
+    --log-path=none          Tail no server log: for a managed server (RDS, Cloud SQL,
+                             Azure) whose log is not on this host. Log-based deadlock
+                             capture is off; every other DBM recipe still runs
 
 Installation:
     --name=NAME              Instance name (default: <db>-<host>-<port>, sanitized)
@@ -456,7 +460,13 @@ esac
 DB_PORT="${DB_PORT:-$DEFAULT_PORT}"
 DB_USER="${DB_USER:-$DEFAULT_USER}"
 DB_NAME="${DB_NAME:-$DEFAULT_DATABASE}"
-LOG_PATH="${LOG_PATH:-$DEFAULT_LOG_PATH}"
+# A managed server's log is not on this host; the default path could be another server's log
+if [ "$LOG_PATH" = "none" ]; then
+    LOG_TAIL=false
+    LOG_PATH=""
+else
+    LOG_PATH="${LOG_PATH:-$DEFAULT_LOG_PATH}"
+fi
 
 # ─── Flag Combination Checks ──────────────────────────────────────────────────
 if [ "$ENABLE_DBM" = true ] && [ "$DBM_SUPPORTED" != true ]; then
@@ -848,6 +858,8 @@ print_info "  Password:          $([ -n "$DB_PASSWORD" ] && echo "******** (hidd
 print_info "  Database Monitor:  $ENABLE_DBM"
 { [ "$DB" = "postgres" ] || [ "$DB" = "mysql" ] || [ "$DB" = "sqlserver" ]; } && print_info "  SSL mode:          $PG_SSLMODE"
 [ "$ENABLE_DBM" = true ] && [ -n "$LOG_PATH" ] && print_info "  Deadlock log:      $LOG_PATH"
+[ "$ENABLE_DBM" = true ] && [ "$LOG_TAIL" = false ] && [ -n "$DEFAULT_LOG_PATH" ] &&
+    print_info "  Deadlock log:      none (--log-path=none: log-based deadlock capture is off)"
 print_info "  Endpoint:          $ENDPOINT"
 print_info "  Organization ID:   $ORG_ID"
 print_info "  Access Key:        $(redact_secret "$ACCESS_KEY") from $ACCESS_KEY_SOURCE"
@@ -2359,6 +2371,16 @@ mssql_apply_tls() {
     replace_all "$1" "encrypt=true;TrustServerCertificate=true" "$tls"
 }
 
+# Drops every filelog receiver and its entry in the pipelines' receiver lists, for --log-path=none
+strip_filelog() {
+    printf '%s\n' "$1" | awk '
+        /^  filelog\// { skip = 1; next }
+        skip && /^  [^ ]/ { skip = 0 }
+        skip { next }
+        /receivers: \[/ { gsub(/, filelog\/[a-z_]+/, ""); gsub(/filelog\/[a-z_]+, /, "") }
+        { print }'
+}
+
 # Metrics config, with the card's hardcoded identities replaced
 render_metrics_config() {
     local text
@@ -2395,6 +2417,7 @@ render_metrics_config() {
 render_dbm_config() {
     local text
     text=$("tpl_dbm_$DB")
+    [ "$LOG_TAIL" = false ] && text=$(strip_filelog "$text")
     if [ "$DB" = "postgres" ]; then
         text=$(replace_all "$text" "sslmode=require" "sslmode=$PG_SSLMODE")
         text=$(replace_line "$text" "    tls:"$'\n'"      insecure: true" "$(pg_tls_block)")
@@ -2877,7 +2900,11 @@ print_info "Uninstall:     curl -sSLo o2-db-uninstall.sh $UNINSTALL_URL && sudo 
 echo ""
 if [ "$ENABLE_DBM" = true ] && [ "$DB" = "postgres" ]; then
     print_info "Database Monitoring needs server-side settings (log_line_prefix, logging_collector,"
-    print_info "pg_stat_statements) from databases/README.md; deadlock capture reads $LOG_PATH"
+    if [ "$LOG_TAIL" = true ]; then
+        print_info "pg_stat_statements) from databases/README.md; deadlock capture reads $LOG_PATH"
+    else
+        print_info "pg_stat_statements) from databases/README.md; deadlock capture is off (--log-path=none)"
+    fi
     print_info "and is not available on managed Postgres (RDS, Aurora, Cloud SQL)."
     echo ""
 fi
