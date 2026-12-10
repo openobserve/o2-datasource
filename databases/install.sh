@@ -215,7 +215,7 @@ Database Connection:
                              Use disable for a server without SSL (the postgres image and
                              most self-hosted defaults): with require, every receiver but
                              activity and top queries fails with "SSL is not enabled"
-                             mysql: disable | require | verify-full (default: disable).
+                             mysql, mariadb: disable | require | verify-full (default: disable).
                              Use require where the server or user requires TLS (RDS, Azure,
                              REQUIRE SSL); verify-full needs the server CA in the trust store
                              sqlserver: disable | require | verify-full (default: require).
@@ -478,12 +478,12 @@ if [ "$MONGO_TLS" = true ] && [ "$DB" != "mongodb" ]; then
     print_warning "--tls only applies to mongodb; ignoring it for $DB"
 fi
 
-if [ "$PG_SSLMODE_SET" = true ] && [ "$DB" != "postgres" ] && [ "$DB" != "mysql" ] && [ "$DB" != "sqlserver" ]; then
-    print_warning "--sslmode only applies to postgres, mysql and sqlserver; ignoring it for $DB"
+if [ "$PG_SSLMODE_SET" = true ] && [ "$DB" != "postgres" ] && [ "$DB" != "mysql" ] && [ "$DB" != "mariadb" ] && [ "$DB" != "sqlserver" ]; then
+    print_warning "--sslmode only applies to postgres, mysql, mariadb and sqlserver; ignoring it for $DB"
 fi
 
-# MySQL stays plaintext unless asked, as before --sslmode applied to it
-if [ "$DB" = "mysql" ] && [ "$PG_SSLMODE_SET" = false ]; then
+# MySQL and MariaDB stay plaintext unless asked, as before --sslmode applied to them
+if { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && [ "$PG_SSLMODE_SET" = false ]; then
     PG_SSLMODE="disable"
 fi
 
@@ -740,13 +740,20 @@ login_check() {
                 psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -w -tAc "SELECT 1"
             ;;
         mysql|mariadb)
-            # Same TLS as the rendered configs; a MariaDB-built `mysql` client has no --ssl-mode, so it is skipped there
+            # Same TLS as the rendered configs; a MariaDB-built `mysql` client has no --ssl-mode, so mysql skips it there
             local ssl_args=()
             if [ "$DB" = "mysql" ] && "$DB_CLIENT" --help 2>/dev/null | grep -q -- '--ssl-mode'; then
                 case "$PG_SSLMODE" in
                     disable) ssl_args=(--ssl-mode=DISABLED) ;;
                     require) ssl_args=(--ssl-mode=REQUIRED) ;;
                     verify-full) ssl_args=(--ssl-mode=VERIFY_IDENTITY) ;;
+                esac
+            elif [ "$DB" = "mariadb" ]; then
+                # The 11.4+ client verifies the certificate unless told not to; --skip-ssl stops it trying TLS at all
+                case "$PG_SSLMODE" in
+                    disable) ssl_args=(--skip-ssl) ;;
+                    require) ssl_args=(--ssl --skip-ssl-verify-server-cert) ;;
+                    verify-full) ssl_args=(--ssl --ssl-verify-server-cert) ;;
                 esac
             fi
             MYSQL_PWD="$DB_PASSWORD" "$DB_CLIENT" --protocol=TCP --connect-timeout=5 ${ssl_args[@]+"${ssl_args[@]}"} \
@@ -799,11 +806,11 @@ elif [ "$DB_REACHABLE" = true ] && command -v "$DB_CLIENT" &>/dev/null; then
                 print_warning "The server requires SSL for this login: re-run with --sslmode=require."
                 ;;
             *"insecure transport are prohibited"*|*"ERROR 1045"*)
-                [ "$DB" = "mysql" ] && [ "$PG_SSLMODE" = "disable" ] &&
+                { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && [ "$PG_SSLMODE" = "disable" ] &&
                     print_warning "If the server or this user requires TLS (require_secure_transport, REQUIRE SSL, RDS, Azure), re-run with --sslmode=require."
                 ;;
             *"doesn't support it"*|*"SSL connection error"*)
-                [ "$DB" = "mysql" ] &&
+                { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } &&
                     print_warning "The server has no TLS: re-run with --sslmode=disable."
                 ;;
         esac
@@ -856,7 +863,7 @@ print_info "  Database:          $DB at $DB_HOST:$DB_PORT"
 [ -n "$DB_NAME" ] && print_info "  Database name:     $DB_NAME"
 print_info "  Password:          $([ -n "$DB_PASSWORD" ] && echo "******** (hidden)" || echo "(none)") from $PASSWORD_SOURCE"
 print_info "  Database Monitor:  $ENABLE_DBM"
-{ [ "$DB" = "postgres" ] || [ "$DB" = "mysql" ] || [ "$DB" = "sqlserver" ]; } && print_info "  SSL mode:          $PG_SSLMODE"
+{ [ "$DB" = "postgres" ] || [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ] || [ "$DB" = "sqlserver" ]; } && print_info "  SSL mode:          $PG_SSLMODE"
 [ "$ENABLE_DBM" = true ] && [ -n "$LOG_PATH" ] && print_info "  Deadlock log:      $LOG_PATH"
 [ "$ENABLE_DBM" = true ] && [ "$LOG_TAIL" = false ] && [ -n "$DEFAULT_LOG_PATH" ] &&
     print_info "  Deadlock log:      none (--log-path=none: log-based deadlock capture is off)"
@@ -969,7 +976,7 @@ service:
 __O2_TPL_EOF__
 }
 
-# Source: openobserve web/src/components/ingestion/setupCard/content/mariadb.ts (CONFIG_YAML)
+# Source: openobserve web/src/components/ingestion/setupCard/content/dbmShared.ts (mariadbDbmSetupConfig, metrics half)
 tpl_metrics_mariadb() {
     cat << '__O2_TPL_EOF__'
 receivers:
@@ -980,8 +987,26 @@ receivers:
     database: otel
     collection_interval: 10s
     initial_delay: 1s
+  sqlquery/mysql_limits:
+    driver: mysql
+    datasource: "${env:MYSQL_USER}:${env:MYSQL_PASSWORD}@tcp({host}:{port})/{database}"
+    collection_interval: 60s
+    queries:
+      - sql: "SELECT @@max_connections AS max_connections, '{host}:{port}' AS mysql_instance_endpoint"
+        metrics:
+          - metric_name: mysql.connection.max
+            value_column: max_connections
+            attribute_columns: [mysql_instance_endpoint]
+            value_type: int
+            data_type: gauge
 
 processors:
+  # mysqlreceiver cannot tell MariaDB from MySQL, so the metrics carry the engine for the Databases pages.
+  resource/mariadb_engine:
+    attributes:
+      - key: db.system.name
+        value: mariadb
+        action: upsert
   batch:
     send_batch_size: 10000
     timeout: 10s
@@ -996,8 +1021,8 @@ exporters:
 service:
   pipelines:
     metrics:
-      receivers: [mysql]
-      processors: [batch]
+      receivers: [mysql, sqlquery/mysql_limits]
+      processors: [resource/mariadb_engine, batch]
       exporters: [otlphttp/openobserve]
 __O2_TPL_EOF__
 }
@@ -2396,7 +2421,7 @@ render_metrics_config() {
         mysql|mariadb)
             text=$(replace_line "$text" "    username: otel" "    username: $DB_USER")
             text=$(replace_line "$text" "    database: otel" "    database: $DB_NAME")
-            [ "$DB" = "mysql" ] && text=$(mysql_apply_tls "$text")
+            text=$(mysql_apply_tls "$text")
             ;;
         sqlserver)
             # The template reads MSSQL_USER / MSSQL_PASSWORD from the service env file; only TLS changes.
@@ -2422,7 +2447,7 @@ render_dbm_config() {
         text=$(replace_all "$text" "sslmode=require" "sslmode=$PG_SSLMODE")
         text=$(replace_line "$text" "    tls:"$'\n'"      insecure: true" "$(pg_tls_block)")
     fi
-    [ "$DB" = "mysql" ] && text=$(mysql_apply_tls "$text")
+    { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && text=$(mysql_apply_tls "$text")
     [ "$DB" = "sqlserver" ] && text=$(mssql_apply_tls "$text")
     render_config "$text"
 }
