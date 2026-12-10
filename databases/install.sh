@@ -13,6 +13,9 @@
 # Postgres connections use sslmode=require unless --sslmode says otherwise; a
 # server without SSL needs --sslmode=disable or every receiver but activity and
 # top queries fails with "SSL is not enabled on the server".
+# MySQL connections are plaintext unless --sslmode=require (TLS, certificate not
+# verified) or verify-full; a REQUIRE SSL user or require_secure_transport=ON
+# server (RDS, Azure) rejects plaintext with "Access denied".
 #
 # The database password is NEVER a flag. It comes from O2_DB_PASSWORD, from
 # --password-file, or from a hidden prompt on the terminal (/dev/tty, so the
@@ -64,6 +67,7 @@ ACCESS_KEY=""
 ACCESS_KEY_FILE=""
 ENABLE_DBM=false
 LOG_PATH=""
+LOG_TAIL=true
 INSTANCE_NAME=""
 PASSWORD_FILE=""
 MONGO_TLS=false
@@ -211,6 +215,12 @@ Database Connection:
                              Use disable for a server without SSL (the postgres image and
                              most self-hosted defaults): with require, every receiver but
                              activity and top queries fails with "SSL is not enabled"
+                             mysql, mariadb: disable | require | verify-full (default: disable).
+                             Use require where the server or user requires TLS (RDS, Azure,
+                             REQUIRE SSL); verify-full needs the server CA in the trust store
+                             sqlserver: disable | require | verify-full (default: require).
+                             require encrypts and trusts the server certificate; verify-full
+                             verifies it (Azure); disable turns encryption off entirely
 
 Database Monitoring:
     --dbm                    Also install the Database Monitoring config
@@ -218,6 +228,9 @@ Database Monitoring:
     --log-path=GLOB          Server log the deadlock recipe tails
                              (default: /var/log/postgresql/postgresql*.log for postgres,
                              /var/log/mysql/error.log for mysql/mariadb)
+    --log-path=none          Tail no server log: for a managed server (RDS, Cloud SQL,
+                             Azure) whose log is not on this host. Log-based deadlock
+                             capture is off; every other DBM recipe still runs
 
 Installation:
     --name=NAME              Instance name (default: <db>-<host>-<port>, sanitized)
@@ -447,7 +460,13 @@ esac
 DB_PORT="${DB_PORT:-$DEFAULT_PORT}"
 DB_USER="${DB_USER:-$DEFAULT_USER}"
 DB_NAME="${DB_NAME:-$DEFAULT_DATABASE}"
-LOG_PATH="${LOG_PATH:-$DEFAULT_LOG_PATH}"
+# A managed server's log is not on this host; the default path could be another server's log
+if [ "$LOG_PATH" = "none" ]; then
+    LOG_TAIL=false
+    LOG_PATH=""
+else
+    LOG_PATH="${LOG_PATH:-$DEFAULT_LOG_PATH}"
+fi
 
 # ─── Flag Combination Checks ──────────────────────────────────────────────────
 if [ "$ENABLE_DBM" = true ] && [ "$DBM_SUPPORTED" != true ]; then
@@ -459,8 +478,13 @@ if [ "$MONGO_TLS" = true ] && [ "$DB" != "mongodb" ]; then
     print_warning "--tls only applies to mongodb; ignoring it for $DB"
 fi
 
-if [ "$PG_SSLMODE_SET" = true ] && [ "$DB" != "postgres" ]; then
-    print_warning "--sslmode only applies to postgres; ignoring it for $DB"
+if [ "$PG_SSLMODE_SET" = true ] && [ "$DB" != "postgres" ] && [ "$DB" != "mysql" ] && [ "$DB" != "mariadb" ] && [ "$DB" != "sqlserver" ]; then
+    print_warning "--sslmode only applies to postgres, mysql, mariadb and sqlserver; ignoring it for $DB"
+fi
+
+# MySQL and MariaDB stay plaintext unless asked, as before --sslmode applied to them
+if { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && [ "$PG_SSLMODE_SET" = false ]; then
+    PG_SSLMODE="disable"
 fi
 
 case "$PG_SSLMODE" in
@@ -716,12 +740,28 @@ login_check() {
                 psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -w -tAc "SELECT 1"
             ;;
         mysql|mariadb)
-            MYSQL_PWD="$DB_PASSWORD" "$DB_CLIENT" --protocol=TCP --connect-timeout=5 \
+            # Same TLS as the rendered configs; a MariaDB-built `mysql` client has no --ssl-mode, so mysql skips it there
+            local ssl_args=()
+            if [ "$DB" = "mysql" ] && "$DB_CLIENT" --help 2>/dev/null | grep -q -- '--ssl-mode'; then
+                case "$PG_SSLMODE" in
+                    disable) ssl_args=(--ssl-mode=DISABLED) ;;
+                    require) ssl_args=(--ssl-mode=REQUIRED) ;;
+                    verify-full) ssl_args=(--ssl-mode=VERIFY_IDENTITY) ;;
+                esac
+            elif [ "$DB" = "mariadb" ]; then
+                # The 11.4+ client verifies the certificate unless told not to; --skip-ssl stops it trying TLS at all
+                case "$PG_SSLMODE" in
+                    disable) ssl_args=(--skip-ssl) ;;
+                    require) ssl_args=(--ssl --skip-ssl-verify-server-cert) ;;
+                    verify-full) ssl_args=(--ssl --ssl-verify-server-cert) ;;
+                esac
+            fi
+            MYSQL_PWD="$DB_PASSWORD" "$DB_CLIENT" --protocol=TCP --connect-timeout=5 ${ssl_args[@]+"${ssl_args[@]}"} \
                 -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -e "SELECT 1" "$DB_NAME"
             ;;
         sqlserver)
             SQLCMDPASSWORD="$DB_PASSWORD" \
-                sqlcmd -S "$DB_HOST,$DB_PORT" -U "$DB_USER" -C -l 5 -Q "SELECT 1"
+                sqlcmd -S "$DB_HOST,$DB_PORT" -U "$DB_USER" $([ "$PG_SSLMODE" = verify-full ] || echo -C) -l 5 -Q "SELECT 1"
             ;;
         mongodb)
             # Build the URI inside mongosh from env vars so the password never hits argv
@@ -764,6 +804,14 @@ elif [ "$DB_REACHABLE" = true ] && command -v "$DB_CLIENT" &>/dev/null; then
                 ;;
             *"no encryption"*)
                 print_warning "The server requires SSL for this login: re-run with --sslmode=require."
+                ;;
+            *"insecure transport are prohibited"*|*"ERROR 1045"*)
+                { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && [ "$PG_SSLMODE" = "disable" ] &&
+                    print_warning "If the server or this user requires TLS (require_secure_transport, REQUIRE SSL, RDS, Azure), re-run with --sslmode=require."
+                ;;
+            *"doesn't support it"*|*"SSL connection error"*)
+                { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } &&
+                    print_warning "The server has no TLS: re-run with --sslmode=disable."
                 ;;
         esac
         print_info "Run the prepare SQL from databases/README.md for $DB, then re-run this installer."
@@ -815,8 +863,10 @@ print_info "  Database:          $DB at $DB_HOST:$DB_PORT"
 [ -n "$DB_NAME" ] && print_info "  Database name:     $DB_NAME"
 print_info "  Password:          $([ -n "$DB_PASSWORD" ] && echo "******** (hidden)" || echo "(none)") from $PASSWORD_SOURCE"
 print_info "  Database Monitor:  $ENABLE_DBM"
-[ "$DB" = "postgres" ] && print_info "  SSL mode:          $PG_SSLMODE"
+{ [ "$DB" = "postgres" ] || [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ] || [ "$DB" = "sqlserver" ]; } && print_info "  SSL mode:          $PG_SSLMODE"
 [ "$ENABLE_DBM" = true ] && [ -n "$LOG_PATH" ] && print_info "  Deadlock log:      $LOG_PATH"
+[ "$ENABLE_DBM" = true ] && [ "$LOG_TAIL" = false ] && [ -n "$DEFAULT_LOG_PATH" ] &&
+    print_info "  Deadlock log:      none (--log-path=none: log-based deadlock capture is off)"
 print_info "  Endpoint:          $ENDPOINT"
 print_info "  Organization ID:   $ORG_ID"
 print_info "  Access Key:        $(redact_secret "$ACCESS_KEY") from $ACCESS_KEY_SOURCE"
@@ -855,6 +905,14 @@ receivers:
       max_lifetime: 0
       max_idle: 2
       max_open: 5
+    # Off by default in the receiver; instance health reads them for cache hit and deadlocks.
+    metrics:
+      postgresql.blks_hit:
+        enabled: true
+      postgresql.blks_read:
+        enabled: true
+      postgresql.deadlocks:
+        enabled: true
 
 processors:
   memory_limiter:
@@ -892,6 +950,10 @@ receivers:
     database: otel
     collection_interval: 10s
     initial_delay: 1s
+    # Off by default in the receiver; instance health reads it for replica lag.
+    metrics:
+      mysql.replica.time_behind_source:
+        enabled: true
   sqlquery/mysql_limits:
     driver: mysql
     datasource: "${env:MYSQL_USER}:${env:MYSQL_PASSWORD}@tcp({host}:{port})/{database}"
@@ -926,7 +988,7 @@ service:
 __O2_TPL_EOF__
 }
 
-# Source: openobserve web/src/components/ingestion/setupCard/content/mariadb.ts (CONFIG_YAML)
+# Source: openobserve web/src/components/ingestion/setupCard/content/dbmShared.ts (mariadbDbmSetupConfig, metrics half)
 tpl_metrics_mariadb() {
     cat << '__O2_TPL_EOF__'
 receivers:
@@ -937,8 +999,30 @@ receivers:
     database: otel
     collection_interval: 10s
     initial_delay: 1s
+    # Off by default in the receiver; instance health reads it for replica lag.
+    metrics:
+      mysql.replica.time_behind_source:
+        enabled: true
+  sqlquery/mysql_limits:
+    driver: mysql
+    datasource: "${env:MYSQL_USER}:${env:MYSQL_PASSWORD}@tcp({host}:{port})/{database}"
+    collection_interval: 60s
+    queries:
+      - sql: "SELECT @@max_connections AS max_connections, '{host}:{port}' AS mysql_instance_endpoint"
+        metrics:
+          - metric_name: mysql.connection.max
+            value_column: max_connections
+            attribute_columns: [mysql_instance_endpoint]
+            value_type: int
+            data_type: gauge
 
 processors:
+  # mysqlreceiver cannot tell MariaDB from MySQL, so the metrics carry the engine for the Databases pages.
+  resource/mariadb_engine:
+    attributes:
+      - key: db.system.name
+        value: mariadb
+        action: upsert
   batch:
     send_batch_size: 10000
     timeout: 10s
@@ -953,8 +1037,8 @@ exporters:
 service:
   pipelines:
     metrics:
-      receivers: [mysql]
-      processors: [batch]
+      receivers: [mysql, sqlquery/mysql_limits]
+      processors: [resource/mariadb_engine, batch]
       exporters: [otlphttp/openobserve]
 __O2_TPL_EOF__
 }
@@ -965,10 +1049,7 @@ tpl_metrics_sqlserver() {
 receivers:
   sqlserver:
     collection_interval: 10s
-    username: otel
-    password: "YourStrong@Passw0rd"
-    server: {server}
-    port: {port}
+    datasource: "server={server};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};encrypt=true;TrustServerCertificate=true"
 
 processors:
   batch:
@@ -1982,7 +2063,7 @@ receivers:
     # with: parse "sqlserver://sa:dbm_Passw0rd": invalid port ":dbm_Passw0rd"
     # after host -- once per collection_interval, while the collector's own
     # health stays green. '#' is common in generated SA passwords.
-    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database}"
+    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database};encrypt=true;TrustServerCertificate=true"
     collection_interval: 10s
     # max_open_conn is SINGULAR; the plural is an unknown key that is
     # silently ignored, and unset means unlimited.
@@ -2028,7 +2109,7 @@ receivers:
                blocking_query, server_address, o2_recipe]
   sqlquery/mssql_deadlocks:
     driver: sqlserver
-    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database}"
+    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database};encrypt=true;TrustServerCertificate=true"
     collection_interval: 30s
     # max_open_conn is SINGULAR; the plural is an unknown key that is
     # silently ignored, and unset means unlimited.
@@ -2052,6 +2133,13 @@ receivers:
                    g.value('(deadlock/victim-list/victimProcess/@id)[1]','varchar(64)') AS victim_id
             FROM dl
             WHERE dl_ts > DATEADD(minute, -5, SYSUTCDATETIME())
+              -- Only deadlocks newer than the last row already sent: the
+              -- 5-minute window above is re-read every 30s, and without this
+              -- each deadlock arrived up to 10 times (measured: 4 deadlocks in
+              -- system_health, 34 on the Deadlocks page). @p1 is the
+              -- tracking_column value of the previous run's LAST row, hence
+              -- the ORDER BY below.
+              AND dl_ts > CONVERT(datetime2, @p1, 126)
           )
           SELECT CONVERT(VARCHAR(30), v.dl_ts, 126)                                      AS mssql_dl_ts,
                  CAST(p.value('@spid','int') AS VARCHAR(20))                             AS mssql_spid,
@@ -2067,6 +2155,9 @@ receivers:
                  'mssql_deadlock'                                                        AS o2_recipe
           FROM v
           CROSS APPLY v.g.nodes('deadlock/process-list/process') AS t(p)
+          ORDER BY v.dl_ts
+        tracking_column: mssql_dl_ts
+        tracking_start_value: "1900-01-01T00:00:00"
         logs:
           - body_column: mssql_query
             attribute_columns:
@@ -2074,7 +2165,7 @@ receivers:
                mssql_user, mssql_db, mssql_lock_target, server_address, o2_recipe]
   sqlquery/mssql_table_stats:
     driver: sqlserver
-    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database}"
+    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database};encrypt=true;TrustServerCertificate=true"
     collection_interval: 60s
     max_open_conn: 2
     queries:
@@ -2102,7 +2193,7 @@ receivers:
               [schema_name, total_bytes, heap_bytes, n_live_tup, server_address, o2_recipe]
   sqlquery/mssql_index_stats:
     driver: sqlserver
-    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database}"
+    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};database={database};encrypt=true;TrustServerCertificate=true"
     collection_interval: 60s
     max_open_conn: 2
     queries:
@@ -2145,10 +2236,7 @@ receivers:
               [schema_name, table_name, index_name, idx_scan, index_bytes, is_unique,
                server_address, o2_recipe]
   sqlserver/dbm_events:
-    server: "{host}"
-    port: {port}
-    username: ${env:MSSQL_USER}
-    password: ${env:MSSQL_PASSWORD}
+    datasource: "server={host};port={port};user id=${env:MSSQL_USER};password=${env:MSSQL_PASSWORD};encrypt=true;TrustServerCertificate=true"
     collection_interval: 10s
     query_sample_collection:
       max_rows_per_query: 1000
@@ -2296,6 +2384,44 @@ pg_tls_block() {
     esac
 }
 
+# The go-sql-driver DSN parameter for --sslmode on a mysql sqlquery datasource
+mysql_dsn_tls() {
+    case "$PG_SSLMODE" in
+        disable) printf '' ;;
+        require) printf '?tls=skip-verify' ;;
+        verify-full) printf '?tls=true' ;;
+    esac
+}
+
+# Adds --sslmode to every mysql receiver: the DSN parameter on sqlquery, a tls block after each endpoint line
+mysql_apply_tls() {
+    local text="$1"
+    text=$(replace_all "$text" '/{database}"' "/{database}$(mysql_dsn_tls)\"")
+    text=$(replace_all "$text" '    endpoint: "{host}:{port}"' '    endpoint: "{host}:{port}"'$'\n'"$(pg_tls_block)")
+    printf '%s' "$text"
+}
+
+# The go-mssqldb DSN keys for --sslmode; the card's templates carry the "require" pair
+mssql_apply_tls() {
+    local tls
+    case "$PG_SSLMODE" in
+        disable) tls="encrypt=disable" ;;
+        require) tls="encrypt=true;TrustServerCertificate=true" ;;
+        verify-full) tls="encrypt=true" ;;
+    esac
+    replace_all "$1" "encrypt=true;TrustServerCertificate=true" "$tls"
+}
+
+# Drops every filelog receiver and its entry in the pipelines' receiver lists, for --log-path=none
+strip_filelog() {
+    printf '%s\n' "$1" | awk '
+        /^  filelog\// { skip = 1; next }
+        skip && /^  [^ ]/ { skip = 0 }
+        skip { next }
+        /receivers: \[/ { gsub(/, filelog\/[a-z_]+/, ""); gsub(/filelog\/[a-z_]+, /, "") }
+        { print }'
+}
+
 # Metrics config, with the card's hardcoded identities replaced
 render_metrics_config() {
     local text
@@ -2311,10 +2437,11 @@ render_metrics_config() {
         mysql|mariadb)
             text=$(replace_line "$text" "    username: otel" "    username: $DB_USER")
             text=$(replace_line "$text" "    database: otel" "    database: $DB_NAME")
+            text=$(mysql_apply_tls "$text")
             ;;
         sqlserver)
-            text=$(replace_line "$text" "    username: otel" "    username: $DB_USER")
-            text=$(replace_line "$text" '    password: "YourStrong@Passw0rd"' '    password: ${env:MSSQL_PASSWORD}')
+            # The template reads MSSQL_USER / MSSQL_PASSWORD from the service env file; only TLS changes.
+            text=$(mssql_apply_tls "$text")
             ;;
         mongodb)
             text=$(replace_line "$text" "    username: otel" "    username: $DB_USER")
@@ -2331,10 +2458,13 @@ render_metrics_config() {
 render_dbm_config() {
     local text
     text=$("tpl_dbm_$DB")
+    [ "$LOG_TAIL" = false ] && text=$(strip_filelog "$text")
     if [ "$DB" = "postgres" ]; then
         text=$(replace_all "$text" "sslmode=require" "sslmode=$PG_SSLMODE")
         text=$(replace_line "$text" "    tls:"$'\n'"      insecure: true" "$(pg_tls_block)")
     fi
+    { [ "$DB" = "mysql" ] || [ "$DB" = "mariadb" ]; } && text=$(mysql_apply_tls "$text")
+    [ "$DB" = "sqlserver" ] && text=$(mssql_apply_tls "$text")
     render_config "$text"
 }
 
@@ -2811,7 +2941,11 @@ print_info "Uninstall:     curl -sSLo o2-db-uninstall.sh $UNINSTALL_URL && sudo 
 echo ""
 if [ "$ENABLE_DBM" = true ] && [ "$DB" = "postgres" ]; then
     print_info "Database Monitoring needs server-side settings (log_line_prefix, logging_collector,"
-    print_info "pg_stat_statements) from databases/README.md; deadlock capture reads $LOG_PATH"
+    if [ "$LOG_TAIL" = true ]; then
+        print_info "pg_stat_statements) from databases/README.md; deadlock capture reads $LOG_PATH"
+    else
+        print_info "pg_stat_statements) from databases/README.md; deadlock capture is off (--log-path=none)"
+    fi
     print_info "and is not available on managed Postgres (RDS, Aurora, Cloud SQL)."
     echo ""
 fi
