@@ -950,6 +950,10 @@ receivers:
     database: otel
     collection_interval: 10s
     initial_delay: 1s
+    # Off by default in the receiver; instance health reads it for replica lag.
+    metrics:
+      mysql.replica.time_behind_source:
+        enabled: true
   sqlquery/mysql_limits:
     driver: mysql
     datasource: "${env:MYSQL_USER}:${env:MYSQL_PASSWORD}@tcp({host}:{port})/{database}"
@@ -995,6 +999,10 @@ receivers:
     database: otel
     collection_interval: 10s
     initial_delay: 1s
+    # Off by default in the receiver; instance health reads it for replica lag.
+    metrics:
+      mysql.replica.time_behind_source:
+        enabled: true
   sqlquery/mysql_limits:
     driver: mysql
     datasource: "${env:MYSQL_USER}:${env:MYSQL_PASSWORD}@tcp({host}:{port})/{database}"
