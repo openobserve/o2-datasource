@@ -905,6 +905,14 @@ receivers:
       max_lifetime: 0
       max_idle: 2
       max_open: 5
+    # Off by default in the receiver; instance health reads them for cache hit and deadlocks.
+    metrics:
+      postgresql.blks_hit:
+        enabled: true
+      postgresql.blks_read:
+        enabled: true
+      postgresql.deadlocks:
+        enabled: true
 
 processors:
   memory_limiter:
