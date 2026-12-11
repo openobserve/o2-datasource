@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # OpenObserve Kubernetes Collector Quick Installer
-# Usage: curl -sSL https://raw.githubusercontent.com/openobserve/o2-datasource/main/k8s/install.sh | bash -s -- --cluster-name=mycluster --o2-url=https://myinstance.openobserve.ai --org-id=myorg --access-key=base64key
+# Usage: curl -sSL https://raw.githubusercontent.com/openobserve/o2-datasource/main/k8s/install.sh | bash -s -- --cluster-name=mycluster --stream-name=mycluster --o2-url=https://myinstance.openobserve.ai --org-id=myorg --access-key=base64key
 
 # Exit immediately if any command fails
 set -e
@@ -21,6 +21,7 @@ OPERATION_TIMEOUT="${OPERATION_TIMEOUT:-300}"
 # ─── Installation Defaults ────────────────────────────────────────────────────
 # These are overridden by command-line flags parsed below
 CLUSTER_NAME=""
+STREAM_NAME=""
 O2_URL=""
 ORG_ID=""
 ACCESS_KEY=""
@@ -129,6 +130,7 @@ Usage:
 
 Required Options:
     --cluster-name=NAME       Name of your Kubernetes cluster
+    --stream-name=NAME       OpenObserve stream name (default: 'cluster name')
     --o2-url=URL             OpenObserve instance URL (e.g., https://myinstance.openobserve.ai)
     --org-id=ID              OpenObserve organization ID
     --access-key=KEY         Base64 encoded access key (email:passcode)
@@ -156,16 +158,18 @@ Examples:
     # Basic installation
     curl -sSL https://raw.githubusercontent.com/openobserve/o2-datasource/main/k8s/install.sh | bash -s -- \\
       --cluster-name=production \\
+      --stream-name=production-k8s \\
       --o2-url=https://cloud.openobserve.ai \\
       --org-id=default \\
       --access-key=\$(echo -n "user@example.com:passcode" | base64)
 
     # Dry run to validate configuration
-    ./install.sh --dry-run --cluster-name=production --o2-url=https://cloud.openobserve.ai --org-id=default --access-key=base64key
+    ./install.sh --dry-run --cluster-name=production --stream-name=production-k8s --o2-url=https://cloud.openobserve.ai --org-id=default --access-key=base64key
 
     # Install with internal endpoint (same cluster)
     curl -sSL https://raw.githubusercontent.com/openobserve/o2-datasource/main/k8s/install.sh | bash -s -- \\
       --cluster-name=production \\
+      --stream-name=production-k8s \\
       --org-id=default \\
       --access-key=\$(echo -n "user@example.com:passcode" | base64) \\
       --internal-endpoint=http://o2-openobserve-router.openobserve.svc.cluster.local:5080
@@ -173,6 +177,7 @@ Examples:
     # Skip cert-manager if already installed
     curl -sSL https://raw.githubusercontent.com/openobserve/o2-datasource/main/k8s/install.sh | bash -s -- \\
       --cluster-name=production \\
+      --stream-name=production-k8s \\
       --o2-url=https://cloud.openobserve.ai \\
       --org-id=default \\
       --access-key=base64key \\
@@ -206,6 +211,10 @@ for arg in "$@"; do
     case $arg in
         --cluster-name=*)
             CLUSTER_NAME="${arg#*=}"
+            shift
+            ;;
+	--stream-name=*)
+            STREAM_NAME="${arg#*=}"
             shift
             ;;
         --o2-url=*)
@@ -259,6 +268,11 @@ if [ -z "$CLUSTER_NAME" ]; then
     print_error "Missing required parameter: --cluster-name"
     usage
     exit 1
+fi
+
+# Use the cluster name as the default OpenObserve stream name
+if [ -z "$STREAM_NAME" ]; then
+    STREAM_NAME="$CLUSTER_NAME"
 fi
 
 if [ -z "$ORG_ID" ]; then
@@ -398,6 +412,7 @@ print_success "Prerequisites check passed"
 echo ""
 print_info "Installation configuration:"
 print_info "  Cluster Name: $CLUSTER_NAME"
+print_info "  Stream Name: $STREAM_NAME"
 print_info "  Endpoint: $ENDPOINT"
 print_info "  Organization ID: $ORG_ID"
 print_info "  Access Key: $(redact_secret "$ACCESS_KEY")"
@@ -687,10 +702,12 @@ exporters:
     endpoint: ${ENDPOINT}/api/${ORG_ID}
     headers:
       Authorization: "Basic ${ACCESS_KEY}"
+      stream-name: "${STREAM_NAME}"
   otlphttp/openobserve_k8s_events:
     endpoint: ${ENDPOINT}/api/${ORG_ID}
     headers:
       Authorization: "Basic ${ACCESS_KEY}"
+      stream-name: "${STREAM_NAME}"
 EOF
 
 # ─── Step 7: Install OpenObserve Collector via Helm ───────────────────────────
