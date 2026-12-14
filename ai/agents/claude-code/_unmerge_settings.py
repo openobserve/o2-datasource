@@ -5,10 +5,14 @@ Strip the OpenObserve telemetry config from a Claude Code settings.json
 
 Reads the settings file path from stdin (one line).
 
-Removes the managed native OTLP env keys this integration writes, plus any
-leftover keys / `Stop` hook from the older hook-based flow. If `env` or
-`hooks.Stop` becomes empty it is removed entirely, so no dead keys are left
-behind. Other top-level keys (permissions, anything not ours) are untouched.
+Removes the managed env keys this integration writes (the trace hook's
+OPENOBSERVE_* keys and the native OTLP keys) and the `Stop` / `SubagentStop`
+hook entries that point at openobserve_hooks.py. Entries are found by filename
+suffix, so a Python interpreter change between install and uninstall does not
+leave one behind. Hooks owned by other tools are left alone. If `env`, a hook
+event or `hooks` becomes empty it is removed entirely, so no dead keys are
+left behind. Other top-level keys (permissions, anything not ours) are
+untouched.
 
 Note: the OTEL_* keys are treated as managed by this integration (the
 installer overwrites them), so uninstall removes them. If you point Claude
@@ -21,24 +25,58 @@ import sys
 import tempfile
 
 
-LEGACY_HOOK_FILENAME = "openobserve_hooks.py"
+HOOK_FILENAME = "openobserve_hooks.py"
+HOOK_EVENTS = ("Stop", "SubagentStop")
 MANAGED_ENV_KEYS = (
-    # native OTLP telemetry (current flow)
-    "CLAUDE_CODE_ENABLE_TELEMETRY",
-    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
-    "OTEL_METRICS_EXPORTER",
-    "OTEL_LOGS_EXPORTER",
-    "OTEL_TRACES_EXPORTER",
-    "OTEL_EXPORTER_OTLP_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-    "OTEL_EXPORTER_OTLP_HEADERS",
-    # legacy hook-based flow
+    # trace hook
     "TRACE_TO_OPENOBSERVE",
     "OPENOBSERVE_URL",
     "OPENOBSERVE_ORG",
     "OPENOBSERVE_AUTH_TOKEN",
     "OPENOBSERVE_TRACES_STREAM_NAME",
+    # native OTLP metrics + events
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
+    "OTEL_METRICS_EXPORTER",
+    "OTEL_LOGS_EXPORTER",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    # native traces, written by older installs
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
+    "OTEL_TRACES_EXPORTER",
 )
+
+
+def strip_hook(hooks: dict, event: str) -> None:
+    """Drop `event`'s entries that point at openobserve_hooks.py."""
+    groups = hooks.get(event)
+    if not isinstance(groups, list):
+        return
+    new_groups = []
+    for grp in groups:
+        if not isinstance(grp, dict):
+            new_groups.append(grp)
+            continue
+        inner = grp.get("hooks")
+        if not isinstance(inner, list):
+            new_groups.append(grp)
+            continue
+        new_inner = [
+            h for h in inner
+            if not (
+                isinstance(h, dict)
+                and h.get("type") == "command"
+                and isinstance(h.get("command"), str)
+                and h["command"].endswith(HOOK_FILENAME)
+            )
+        ]
+        if new_inner:
+            grp["hooks"] = new_inner
+            new_groups.append(grp)
+    if new_groups:
+        hooks[event] = new_groups
+    else:
+        hooks.pop(event, None)
 
 
 def main() -> int:
@@ -59,7 +97,7 @@ def main() -> int:
     if not isinstance(settings, dict):
         return 0
 
-    # Strip our env vars (native + legacy).
+    # Strip our env vars.
     env = settings.get("env")
     if isinstance(env, dict):
         for k in MANAGED_ENV_KEYS:
@@ -69,37 +107,10 @@ def main() -> int:
         else:
             settings.pop("env", None)
 
-    # Strip any legacy Stop-hook entries that point at openobserve_hooks.py.
     hooks = settings.get("hooks")
     if isinstance(hooks, dict):
-        stop_groups = hooks.get("Stop")
-        if isinstance(stop_groups, list):
-            new_groups = []
-            for grp in stop_groups:
-                if not isinstance(grp, dict):
-                    new_groups.append(grp)
-                    continue
-                inner = grp.get("hooks")
-                if not isinstance(inner, list):
-                    new_groups.append(grp)
-                    continue
-                new_inner = []
-                for h in inner:
-                    if not isinstance(h, dict) or h.get("type") != "command":
-                        new_inner.append(h)
-                        continue
-                    cmd = h.get("command", "")
-                    if isinstance(cmd, str) and cmd.endswith(LEGACY_HOOK_FILENAME):
-                        # Drop this entry.
-                        continue
-                    new_inner.append(h)
-                if new_inner:
-                    grp["hooks"] = new_inner
-                    new_groups.append(grp)
-            if new_groups:
-                hooks["Stop"] = new_groups
-            else:
-                hooks.pop("Stop", None)
+        for event in HOOK_EVENTS:
+            strip_hook(hooks, event)
         if hooks:
             settings["hooks"] = hooks
         else:

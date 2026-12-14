@@ -8,7 +8,7 @@ sibling [k8s/](../k8s/) installers.
 .
 ├── frameworks/          # 10 Python framework/SDK/provider integrations, one setup.sh
 ├── agents/              # CLI-agent installers (one install.sh per agent)
-│   ├── claude-code/     # Stop hook + settings.json
+│   ├── claude-code/     # Stop + SubagentStop hook, native OTLP env in settings.json
 │   ├── codex/           # writes [otel.exporter.otlp-http] in ~/.codex/config.toml
 │   ├── opencode/        # npm-install + writes opencode.jsonc
 │   └── cursor/          # delegates to LangGuard-AI/cursor-otel-hook
